@@ -1,0 +1,584 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Clapperboard,
+  Film,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import { CallSheetPreview } from '../components/CallSheetPreview';
+import { CastManager } from '../components/CastManager';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Header } from '../components/Header';
+import { SceneManager } from '../components/SceneManager';
+import { ShareDialog } from '../components/ShareDialog';
+import { ShootDetailsForm } from '../components/ShootDetailsForm';
+import { buildCallSheetSnapshot, isSnapshotOutdated } from '../utils/callSheetGenerator';
+import {
+  clearAllLocalData,
+  createEmptyDraft,
+  generateStableId,
+  loadDraft,
+  loadSnapshot,
+  saveDraft,
+  saveSnapshot,
+} from '../utils/storage';
+import { validateForGeneration } from '../utils/validation';
+
+function hasDraftContent(draft) {
+  if (!draft || typeof draft !== 'object') return false;
+  const shoot = draft.shoot || {};
+  const hasShootText = Object.values(shoot).some(
+    (val) => typeof val === 'string' && val.trim().length > 0
+  );
+  return (
+    hasShootText ||
+    (Array.isArray(draft.scenes) && draft.scenes.length > 0) ||
+    (Array.isArray(draft.cast) && draft.cast.length > 0)
+  );
+}
+
+/**
+ * Main SetSync Coordinator Workspace: manages draft state, localStorage persistence,
+ * validation gate, immutable snapshot generation, editor/preview switching, and dialogs.
+ */
+export function Dashboard() {
+  const [initialHydration] = useState(() => loadDraft());
+  const [draft, setDraft] = useState(() => initialHydration.draft);
+  const [snapshot, setSnapshot] = useState(() => loadSnapshot());
+  const [viewMode, setViewMode] = useState('editor');
+  const [editingSceneId, setEditingSceneId] = useState(null);
+  const [editingCastId, setEditingCastId] = useState(null);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [confirmState, setConfirmState] = useState(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [resetSignal, setResetSignal] = useState(0);
+  const [recoveryNoticeDismissed, setRecoveryNoticeDismissed] = useState(false);
+  const [storageSaveError, setStorageSaveError] = useState('');
+
+  const isFirstRenderRef = useRef(true);
+  const skipNextSaveRef = useRef(false);
+  const errorBannerRef = useRef(null);
+
+  // Auto-save draft changes cleanly to localStorage
+  useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const result = saveDraft(draft);
+    if (!result.ok) {
+      setStorageSaveError(result.error || 'Unable to save draft locally.');
+    } else {
+      setStorageSaveError((prev) => (prev ? '' : prev));
+    }
+  }, [draft]);
+
+  const isOutdated = useMemo(
+    () => isSnapshotOutdated(draft, snapshot),
+    [draft, snapshot]
+  );
+
+  const liveValidation = useMemo(() => {
+    if (!validationAttempted) {
+      return {
+        isValid: true,
+        shootErrors: {},
+        scheduleErrors: {},
+        summaryErrors: [],
+      };
+    }
+    return validateForGeneration(draft, {
+      editingScene: Boolean(editingSceneId),
+      editingCast: Boolean(editingCastId),
+    });
+  }, [validationAttempted, draft, editingSceneId, editingCastId]);
+
+  useEffect(() => {
+    if (validationAttempted && liveValidation.isValid) {
+      setValidationAttempted(false);
+    }
+  }, [validationAttempted, liveValidation.isValid]);
+
+  const statusState = useMemo(() => {
+    if (snapshot) {
+      return isOutdated ? 'pending' : 'generated';
+    }
+    if (
+      initialHydration.storageAvailable &&
+      !storageSaveError &&
+      hasDraftContent(draft)
+    ) {
+      return 'saved';
+    }
+    return 'draft';
+  }, [
+    snapshot,
+    isOutdated,
+    initialHydration.storageAvailable,
+    storageSaveError,
+    draft,
+  ]);
+
+  const handleChangeShootField = (field, value) => {
+    setDraft((prev) => ({
+      ...prev,
+      shoot: {
+        ...prev.shoot,
+        [field]: value,
+      },
+    }));
+  };
+
+  // Scene handlers
+  const handleAddScene = (sceneInput) => {
+    const newScene = {
+      id: generateStableId('scene'),
+      ...sceneInput,
+    };
+    setDraft((prev) => ({
+      ...prev,
+      scenes: [...prev.scenes, newScene],
+    }));
+  };
+
+  const handleUpdateScene = (sceneId, sceneInput) => {
+    setDraft((prev) => ({
+      ...prev,
+      scenes: prev.scenes.map((scene) =>
+        scene.id === sceneId ? { ...scene, ...sceneInput } : scene
+      ),
+    }));
+    setEditingSceneId(null);
+  };
+
+  const handleRequestDeleteScene = (scene) => {
+    setConfirmState({ type: 'delete-scene', scene });
+  };
+
+  const handleImportScenes = (validItems) => {
+    const created = validItems.map((item) => ({
+      id: generateStableId('scene'),
+      sceneNumber: item.sceneNumber,
+      description: item.description,
+      scheduledTime: item.scheduledTime,
+      useMainLocation: true,
+      location: '',
+      address: '',
+    }));
+    setDraft((prev) => ({
+      ...prev,
+      scenes: [...prev.scenes, ...created],
+    }));
+  };
+
+  // Cast handlers
+  const handleAddCast = (castInput) => {
+    const newMember = {
+      id: generateStableId('cast'),
+      ...castInput,
+    };
+    setDraft((prev) => ({
+      ...prev,
+      cast: [...prev.cast, newMember],
+    }));
+  };
+
+  const handleUpdateCast = (castId, castInput) => {
+    setDraft((prev) => ({
+      ...prev,
+      cast: prev.cast.map((member) =>
+        member.id === castId ? { ...member, ...castInput } : member
+      ),
+    }));
+    setEditingCastId(null);
+  };
+
+  const handleRequestDeleteCast = (member) => {
+    setConfirmState({ type: 'delete-cast', member });
+  };
+
+  // Generate Call Sheet
+  const handleGenerateCallSheet = () => {
+    const check = validateForGeneration(draft, {
+      editingScene: Boolean(editingSceneId),
+      editingCast: Boolean(editingCastId),
+    });
+
+    if (!check.isValid) {
+      setValidationAttempted(true);
+      setViewMode('editor');
+      requestAnimationFrame(() => {
+        errorBannerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        errorBannerRef.current?.focus?.({ preventScroll: true });
+      });
+      return;
+    }
+
+    setValidationAttempted(false);
+    const nextSnapshot = buildCallSheetSnapshot(draft);
+    const saveResult = saveSnapshot(nextSnapshot);
+    if (!saveResult.ok) {
+      setStorageSaveError(saveResult.error || 'Unable to save call sheet snapshot locally.');
+    } else if (storageSaveError) {
+      setStorageSaveError('');
+    }
+    setSnapshot(nextSnapshot);
+    setViewMode('preview');
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  // Confirm Dialog actions
+  const handleConfirmAction = () => {
+    if (!confirmState) return;
+
+    if (confirmState.type === 'new-shoot') {
+      clearAllLocalData();
+      skipNextSaveRef.current = true;
+      setDraft(createEmptyDraft());
+      setSnapshot(null);
+      setViewMode('editor');
+      setEditingSceneId(null);
+      setEditingCastId(null);
+      setValidationAttempted(false);
+      setStorageSaveError('');
+      setRecoveryNoticeDismissed(true);
+      setResetSignal((n) => n + 1);
+    } else if (confirmState.type === 'delete-scene') {
+      const targetId = confirmState.scene.id;
+      setDraft((prev) => ({
+        ...prev,
+        scenes: prev.scenes.filter((scene) => scene.id !== targetId),
+        // Safely prune deleted scene ID from every cast member
+        cast: prev.cast.map((member) => ({
+          ...member,
+          sceneIds: Array.isArray(member.sceneIds)
+            ? member.sceneIds.filter((sid) => sid !== targetId)
+            : [],
+        })),
+      }));
+      if (editingSceneId === targetId) {
+        setEditingSceneId(null);
+      }
+    } else if (confirmState.type === 'delete-cast') {
+      const targetId = confirmState.member.id;
+      setDraft((prev) => ({
+        ...prev,
+        cast: prev.cast.filter((member) => member.id !== targetId),
+      }));
+      if (editingCastId === targetId) {
+        setEditingCastId(null);
+      }
+    }
+
+    setConfirmState(null);
+  };
+
+  const confirmDialogConfig = useMemo(() => {
+    if (!confirmState) return null;
+
+    if (confirmState.type === 'new-shoot') {
+      return {
+        title: 'Start a New Shoot?',
+        message:
+          'This will clear all current production details, scheduled scenes, cast members, and the generated call sheet snapshot from this browser. Previously copied share links remain intact.',
+        confirmLabel: 'Clear & Start New Shoot',
+        cancelLabel: 'Keep Working',
+        tone: 'danger',
+      };
+    }
+
+    if (confirmState.type === 'delete-scene') {
+      const targetId = confirmState.scene.id;
+      const assignedCount = draft.cast.filter(
+        (m) => Array.isArray(m.sceneIds) && m.sceneIds.includes(targetId)
+      ).length;
+      const castNote =
+        assignedCount > 0
+          ? ` It will also be removed from ${assignedCount} cast ${
+              assignedCount === 1 ? 'member’s' : 'members’'
+            } assigned scenes.`
+          : '';
+      return {
+        title: `Delete Scene ${confirmState.scene.sceneNumber}?`,
+        message: `Are you sure you want to remove Scene ${confirmState.scene.sceneNumber} from the schedule?${castNote}`,
+        confirmLabel: 'Delete Scene',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      };
+    }
+
+    if (confirmState.type === 'delete-cast') {
+      return {
+        title: `Remove ${confirmState.member.actorName}?`,
+        message: `Remove ${confirmState.member.actorName} (${confirmState.member.characterName}) from Cast & Talent?`,
+        confirmLabel: 'Remove Cast Member',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      };
+    }
+
+    return null;
+  }, [confirmState, draft.cast]);
+
+  const jumpToSection = (sectionId) => {
+    const el = document.getElementById(sectionId);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  };
+
+  const showPreview = viewMode === 'preview' && Boolean(snapshot);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Header
+        statusState={statusState}
+        hasSnapshot={Boolean(snapshot)}
+        viewMode={showPreview ? 'preview' : 'editor'}
+        onChangeView={(mode) => {
+          if (mode === 'preview' && !snapshot) return;
+          setViewMode(mode);
+        }}
+        onRequestNewShoot={() => setConfirmState({ type: 'new-shoot' })}
+        onGenerateCallSheet={handleGenerateCallSheet}
+      />
+
+      <main id="main-content" className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Storage / Recovery Alerts */}
+        {!initialHydration.storageAvailable && (
+          <div className="no-print neo-card-callout p-4 flex items-start gap-3" role="status">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-sm">
+              <strong>Browser local storage is unavailable:</strong> Your shoot details work
+              normally in this tab, but cannot auto-save across browser reloads.
+            </p>
+          </div>
+        )}
+
+        {initialHydration.storageAvailable &&
+          initialHydration.recoveredFromError &&
+          !recoveryNoticeDismissed && (
+            <div
+              className="no-print neo-card-callout p-4 flex items-start justify-between gap-3"
+              role="status"
+            >
+              <div className="flex items-start gap-3 text-sm">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <p>
+                  <strong>Recovered from damaged local draft:</strong> Previous saved browser data
+                  was unreadable, so SetSync started cleanly with an empty shoot.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecoveryNoticeDismissed(true)}
+                className="neo-btn neo-btn-paper neo-btn-sm px-2.5 shrink-0"
+                aria-label="Dismiss recovery notice"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+        {storageSaveError && initialHydration.storageAvailable && (
+          <div className="no-print neo-card-danger p-4 flex items-start gap-3" role="alert">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-sm font-medium">
+              <strong>Local save warning:</strong> {storageSaveError}
+            </p>
+          </div>
+        )}
+
+        {showPreview ? (
+          <CallSheetPreview
+            snapshot={snapshot}
+            isOutdated={isOutdated}
+            isPublic={false}
+            onBackToEditor={() => setViewMode('editor')}
+            onRegenerate={handleGenerateCallSheet}
+            onOpenShare={() => setShareOpen(true)}
+            onPrint={() => window.print()}
+          />
+        ) : (
+          <>
+            {/* Compact VTUMATE Hero Strip (Editor View Only) */}
+            <section
+              aria-labelledby="hero-heading"
+              className="neo-primary-hero bg-[#fffdf5] p-5 sm:p-7 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="neo-badge neo-badge-cream">
+                  Film &amp; Video Production Call Sheet Generator
+                </span>
+                {snapshot && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('preview')}
+                    className="neo-btn neo-btn-mint neo-btn-sm"
+                  >
+                    View Generated Call Sheet
+                  </button>
+                )}
+              </div>
+
+              <div className="max-w-3xl space-y-2.5">
+                <h1
+                  id="hero-heading"
+                  className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-[#202720]"
+                >
+                  One shoot brief. One clean call sheet.
+                </h1>
+                <p className="text-base text-[#4c574f] leading-relaxed">
+                  Enter shooting information once, automatically generate a professional call sheet,
+                  and share it with the entire production team through one link.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleGenerateCallSheet}
+                  className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Generate Call Sheet</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => jumpToSection('section-shoot-details')}
+                  className="neo-btn neo-btn-paper neo-btn-sm"
+                >
+                  <Clapperboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Production Details</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => jumpToSection('section-scene-schedule')}
+                  className="neo-btn neo-btn-paper neo-btn-sm"
+                >
+                  <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Scene Schedule ({draft.scenes.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => jumpToSection('section-cast-talent')}
+                  className="neo-btn neo-btn-paper neo-btn-sm"
+                >
+                  <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Cast &amp; Talent ({draft.cast.length})</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Validation Summary Banner */}
+            {validationAttempted && !liveValidation.isValid && (
+              <div
+                ref={errorBannerRef}
+                tabIndex={-1}
+                role="alert"
+                className="neo-card-danger p-4 sm:p-5 space-y-2"
+              >
+                <div className="flex items-center gap-2 font-display font-bold text-base">
+                  <AlertCircle className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>Fix the following before generating your call sheet:</span>
+                </div>
+                <ul className="list-disc pl-6 text-sm space-y-1 font-medium">
+                  {liveValidation.summaryErrors.map((errMsg) => (
+                    <li key={errMsg}>{errMsg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Editor Sections */}
+            <ShootDetailsForm
+              shoot={draft.shoot}
+              forceShowErrors={validationAttempted}
+              resetSignal={resetSignal}
+              onChangeField={handleChangeShootField}
+            />
+
+            <SceneManager
+              scenes={draft.scenes}
+              mainLocation={draft.shoot.mainLocation}
+              mainAddress={draft.shoot.mainAddress}
+              editingSceneId={editingSceneId}
+              scheduleErrors={liveValidation.scheduleErrors}
+              resetSignal={resetSignal}
+              onAddScene={handleAddScene}
+              onUpdateScene={handleUpdateScene}
+              onStartEditScene={(id) => setEditingSceneId(id)}
+              onCancelEditScene={() => setEditingSceneId(null)}
+              onDeleteScene={handleRequestDeleteScene}
+              onImportScenes={handleImportScenes}
+            />
+
+            <CastManager
+              cast={draft.cast}
+              scenes={draft.scenes}
+              editingCastId={editingCastId}
+              scheduleErrors={liveValidation.scheduleErrors}
+              resetSignal={resetSignal}
+              onAddCast={handleAddCast}
+              onUpdateCast={handleUpdateCast}
+              onStartEditCast={(id) => setEditingCastId(id)}
+              onCancelEditCast={() => setEditingCastId(null)}
+              onDeleteCast={handleRequestDeleteCast}
+            />
+
+            {/* Bottom Generate CTA bar */}
+            <div className="neo-card-cream p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="font-display font-bold text-base text-[#202720]">
+                  Ready to produce today&apos;s call sheet?
+                </p>
+                <p className="text-sm text-[#4c574f]">
+                  {draft.scenes.length} {draft.scenes.length === 1 ? 'scene' : 'scenes'} ·{' '}
+                  {draft.cast.length} {draft.cast.length === 1 ? 'cast member' : 'cast members'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleGenerateCallSheet}
+                className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Generate Call Sheet</span>
+              </button>
+            </div>
+          </>
+        )}
+      </main>
+
+      <ConfirmDialog
+        open={Boolean(confirmDialogConfig)}
+        title={confirmDialogConfig?.title || ''}
+        message={confirmDialogConfig?.message || ''}
+        confirmLabel={confirmDialogConfig?.confirmLabel || 'Confirm'}
+        cancelLabel={confirmDialogConfig?.cancelLabel || 'Cancel'}
+        tone={confirmDialogConfig?.tone || 'danger'}
+        onConfirm={handleConfirmAction}
+        onCancel={() => setConfirmState(null)}
+      />
+
+      <ShareDialog
+        open={shareOpen}
+        snapshot={snapshot}
+        isOutdated={isOutdated}
+        onClose={() => setShareOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default Dashboard;
