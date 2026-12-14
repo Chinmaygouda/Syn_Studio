@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Clock, MapPin, Phone, User } from 'lucide-react';
+import { Calendar, Camera, Clock, MapPin, Phone, User } from 'lucide-react';
 import { formatDateDisplay, formatTime12h } from '../utils/timeUtils';
 import { validateShootDetails } from '../utils/validation';
 
@@ -11,6 +11,7 @@ export function ShootDetailsForm({
   forceShowErrors = false,
   resetSignal = 0,
   onChangeField,
+  onOpenImport,
 }) {
   const [touched, setTouched] = useState({});
 
@@ -56,6 +57,17 @@ export function ShootDetailsForm({
             Core shoot date, general call time, primary location, and production point of contact.
           </p>
         </div>
+
+        {typeof onOpenImport === 'function' && (
+          <button
+            type="button"
+            onClick={onOpenImport}
+            className="neo-btn neo-btn-cream neo-btn-sm"
+          >
+            <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Upload Photo / AI Fill</span>
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
@@ -269,3 +281,4 @@ export function ShootDetailsForm({
 }
 
 export default ShootDetailsForm;
+

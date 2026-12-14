@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Camera,
   Clapperboard,
   Film,
+  PlayCircle,
   Sparkles,
   Users,
   X,
@@ -12,6 +14,7 @@ import { CallSheetPreview } from '../components/CallSheetPreview';
 import { CastManager } from '../components/CastManager';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Header } from '../components/Header';
+import { SceneImportDialog } from '../components/SceneImportDialog';
 import { SceneManager } from '../components/SceneManager';
 import { ShareDialog } from '../components/ShareDialog';
 import { ShootDetailsForm } from '../components/ShootDetailsForm';
@@ -25,7 +28,7 @@ import {
   saveDraft,
   saveSnapshot,
 } from '../utils/storage';
-import { validateForGeneration } from '../utils/validation';
+import { normalizeSceneNumber, validateForGeneration } from '../utils/validation';
 
 function hasDraftContent(draft) {
   if (!draft || typeof draft !== 'object') return false;
@@ -38,6 +41,77 @@ function hasDraftContent(draft) {
     (Array.isArray(draft.scenes) && draft.scenes.length > 0) ||
     (Array.isArray(draft.cast) && draft.cast.length > 0)
   );
+}
+
+function buildDemoDraft() {
+  const scene1Id = generateStableId('scene');
+  const scene2Id = generateStableId('scene');
+  const scene3Id = generateStableId('scene');
+
+  return {
+    schemaVersion: 1,
+    shoot: {
+      productionName: 'Project Alpha',
+      shootDate: '2026-12-20',
+      generalCallTime: '07:00',
+      mainLocation: 'Bangalore Film Studio',
+      mainAddress: 'Whitefield, Bengaluru, Karnataka, India',
+      contactName: 'Rahul Sharma (1st AD)',
+      contactPhone: '+91 98765 43210',
+    },
+    scenes: [
+      {
+        id: scene3Id,
+        sceneNumber: '03',
+        description: 'EXT. ACTION BACKLOT – Standoff & chase sequence',
+        scheduledTime: '11:00',
+        useMainLocation: false,
+        location: 'Outdoor Action Backlot',
+        address: 'Sarjapur Road, Bengaluru, Karnataka',
+      },
+      {
+        id: scene1Id,
+        sceneNumber: '01',
+        description: 'INT. STUDIO LOBBY – Hero arrives with briefing dossier',
+        scheduledTime: '08:00',
+        useMainLocation: true,
+        location: '',
+        address: '',
+      },
+      {
+        id: scene2Id,
+        sceneNumber: '02',
+        description: 'EXT. COURTYARD – Walk and talk with camera dolly',
+        scheduledTime: '09:30',
+        useMainLocation: true,
+        location: '',
+        address: '',
+      },
+    ],
+    cast: [
+      {
+        id: generateStableId('cast'),
+        actorName: 'Arjun Verma',
+        characterName: 'Inspector Arjun',
+        callTime: '10:00',
+        sceneIds: [scene3Id],
+      },
+      {
+        id: generateStableId('cast'),
+        actorName: 'Rahul Nair',
+        characterName: 'Agent Vikram',
+        callTime: '07:00',
+        sceneIds: [scene1Id, scene2Id],
+      },
+      {
+        id: generateStableId('cast'),
+        actorName: 'Priya Menon',
+        characterName: 'Dr. Meera Rao',
+        callTime: '08:30',
+        sceneIds: [scene2Id],
+      },
+    ],
+  };
 }
 
 /**
@@ -53,6 +127,7 @@ export function Dashboard() {
   const [editingCastId, setEditingCastId] = useState(null);
   const [validationAttempted, setValidationAttempted] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
   const [recoveryNoticeDismissed, setRecoveryNoticeDismissed] = useState(false);
@@ -178,6 +253,82 @@ export function Dashboard() {
     }));
   };
 
+  const handleApplyExtractedData = ({ shootPatch = {}, scenes = [], cast = [] }) => {
+    setDraft((prev) => {
+      const nextShoot = { ...prev.shoot };
+      if (shootPatch && typeof shootPatch === 'object') {
+        for (const [key, value] of Object.entries(shootPatch)) {
+          if (key in nextShoot && typeof value === 'string' && value.trim()) {
+            nextShoot[key] = value.trim();
+          }
+        }
+      }
+
+      const existingSceneSet = new Set(
+        prev.scenes.map((sc) => normalizeSceneNumber(sc.sceneNumber)).filter(Boolean)
+      );
+      const createdScenes = [];
+      for (const item of Array.isArray(scenes) ? scenes : []) {
+        const norm = normalizeSceneNumber(item?.sceneNumber);
+        if (!norm || existingSceneSet.has(norm)) continue;
+        existingSceneSet.add(norm);
+        const useMain =
+          item.useMainLocation !== undefined ? Boolean(item.useMainLocation) : true;
+        createdScenes.push({
+          id: generateStableId('scene'),
+          sceneNumber: String(item.sceneNumber).trim(),
+          description: String(item.description || '').trim(),
+          scheduledTime: String(item.scheduledTime || '').trim(),
+          useMainLocation: useMain,
+          location: useMain ? '' : String(item.location || '').trim(),
+          address: useMain ? '' : String(item.address || '').trim(),
+        });
+      }
+
+      const allScenes = [...prev.scenes, ...createdScenes];
+      const sceneIdByNormNumber = new Map();
+      for (const sc of allScenes) {
+        const norm = normalizeSceneNumber(sc.sceneNumber);
+        if (norm && !sceneIdByNormNumber.has(norm)) {
+          sceneIdByNormNumber.set(norm, sc.id);
+        }
+      }
+
+      const createdCast = [];
+      for (const member of Array.isArray(cast) ? cast : []) {
+        const actorName = String(member?.actorName || '').trim();
+        const characterName = String(member?.characterName || '').trim();
+        const callTime = String(member?.callTime || '').trim();
+        if (!actorName || !characterName || !callTime) continue;
+
+        const linkedSceneIds = [];
+        const seenIds = new Set();
+        for (const num of Array.isArray(member.sceneNumbers) ? member.sceneNumbers : []) {
+          const id = sceneIdByNormNumber.get(normalizeSceneNumber(num));
+          if (id && !seenIds.has(id)) {
+            seenIds.add(id);
+            linkedSceneIds.push(id);
+          }
+        }
+
+        createdCast.push({
+          id: generateStableId('cast'),
+          actorName,
+          characterName,
+          callTime,
+          sceneIds: linkedSceneIds,
+        });
+      }
+
+      return {
+        ...prev,
+        shoot: nextShoot,
+        scenes: allScenes,
+        cast: [...prev.cast, ...createdCast],
+      };
+    });
+  };
+
   // Cast handlers
   const handleAddCast = (castInput) => {
     const newMember = {
@@ -236,11 +387,34 @@ export function Dashboard() {
     }
   };
 
+  const applyDemoDraft = () => {
+    clearAllLocalData();
+    setDraft(buildDemoDraft());
+    setSnapshot(null);
+    setViewMode('editor');
+    setEditingSceneId(null);
+    setEditingCastId(null);
+    setValidationAttempted(false);
+    setStorageSaveError('');
+    setRecoveryNoticeDismissed(true);
+    setResetSignal((n) => n + 1);
+  };
+
+  const handleRequestLoadDemo = () => {
+    if (!hasDraftContent(draft)) {
+      applyDemoDraft();
+      return;
+    }
+    setConfirmState({ type: 'load-demo' });
+  };
+
   // Confirm Dialog actions
   const handleConfirmAction = () => {
     if (!confirmState) return;
 
-    if (confirmState.type === 'new-shoot') {
+    if (confirmState.type === 'load-demo') {
+      applyDemoDraft();
+    } else if (confirmState.type === 'new-shoot') {
       clearAllLocalData();
       skipNextSaveRef.current = true;
       setDraft(createEmptyDraft());
@@ -284,6 +458,17 @@ export function Dashboard() {
 
   const confirmDialogConfig = useMemo(() => {
     if (!confirmState) return null;
+
+    if (confirmState.type === 'load-demo') {
+      return {
+        title: 'Replace Current Shoot with Demo Data?',
+        message:
+          'Loading the Project Alpha demo shoot will replace your current shoot details, scenes, cast members, and clear any active generated snapshot in this browser.',
+        confirmLabel: 'Load Demo Shoot',
+        cancelLabel: 'Keep Current Shoot',
+        tone: 'gold',
+      };
+    }
 
     if (confirmState.type === 'new-shoot') {
       return {
@@ -453,6 +638,24 @@ export function Dashboard() {
 
                 <button
                   type="button"
+                  onClick={handleRequestLoadDemo}
+                  className="neo-btn neo-btn-mint"
+                >
+                  <PlayCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Load Demo Shoot</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="neo-btn neo-btn-cream"
+                >
+                  <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Upload Paper / AI Auto-Fill</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => jumpToSection('section-shoot-details')}
                   className="neo-btn neo-btn-paper neo-btn-sm"
                 >
@@ -506,6 +709,7 @@ export function Dashboard() {
               forceShowErrors={validationAttempted}
               resetSignal={resetSignal}
               onChangeField={handleChangeShootField}
+              onOpenImport={() => setImportOpen(true)}
             />
 
             <SceneManager
@@ -520,7 +724,7 @@ export function Dashboard() {
               onStartEditScene={(id) => setEditingSceneId(id)}
               onCancelEditScene={() => setEditingSceneId(null)}
               onDeleteScene={handleRequestDeleteScene}
-              onImportScenes={handleImportScenes}
+              onOpenImport={() => setImportOpen(true)}
             />
 
             <CastManager
@@ -569,6 +773,14 @@ export function Dashboard() {
         tone={confirmDialogConfig?.tone || 'danger'}
         onConfirm={handleConfirmAction}
         onCancel={() => setConfirmState(null)}
+      />
+
+      <SceneImportDialog
+        open={importOpen}
+        existingScenes={draft.scenes}
+        onApplyExtractedData={handleApplyExtractedData}
+        onImportScenes={handleImportScenes}
+        onClose={() => setImportOpen(false)}
       />
 
       <ShareDialog

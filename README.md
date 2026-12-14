@@ -39,9 +39,12 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 ## 5. Main Features
 
 - **VTUMATE-Inspired Editorial Neo-Brutalist Design**: High-contrast warm paper aesthetic (`#f6f3e9` canvas, `#fffdf5` cards, `#202720` 2px/3px borders, sharp corners with hard offset shadows, `#f9db65` gold primary CTAs, `#c6eadb` mint share actions, `#fff1bf` callout highlights, `Space Grotesk` display headings, `DM Sans` body typography, `>=44px` touch targets, and `prefers-reduced-motion` support).
-- **Production Details Editor (`ShootDetailsForm`)**: Captures required production name, shoot date, general call time, main shooting location, complete main address, and optional production contact name/phone with live `formatDateDisplay` and `formatTime12h` previews so coordinators can verify dates and AM/PM times immediately.
+- **Production Details Editor (`ShootDetailsForm`) & On-Demand Demo (`Dashboard`)**: Captures required production name, shoot date, general call time, main shooting location, complete main address, and optional production contact name/phone with live `formatDateDisplay` and `formatTime12h` previews. Starts cleanly empty on load (`createEmptyDraft()`), with an explicit **Load Demo Shoot** button (`ConfirmDialog`-guarded when edits exist) to test the full workflow immediately.
 - **Chronological Scene Schedule (`SceneManager` & `SceneForm`)**: Supports adding, editing, and deleting scenes with duplicate scene-number detection (case- and whitespace-insensitive via `normalizeSceneNumber`) and a **Use Main Shooting Location** toggle that automatically disables separate location inputs and resolves to the main shoot location/address, or requires explicit off-site location and address details when unchecked.
-- **Optional Plain-Text Scene Import Helper (`SceneImportDialog`)**: Deterministic, offline, rule-based (non-AI) parser (`parsePlainTextScenes`) supporting formats such as `Scene 01 - Hero introduction - 08:00 AM`, `01 | Hero meets villain | 9:30 AM`, and `Scene 3: Chase sequence (14:00)`. Reviews parsed rows, flags duplicates (against existing scenes and within the pasted batch) and invalid lines, and imports only valid scenes.
+- **AI Paper/Photo & Plain-Text Schedule Importer (`SceneImportDialog` & `api/extract-schedule.js`)**:
+  - **Photo / Paper Sheet (AI)**: Upload or capture a photo of a paper call sheet/schedule; an HTML5 canvas helper resizes/compresses it client-side (`maxDimension = 1600`, JPEG `0.82`) and posts to the server-side `/api/extract-schedule` endpoint using Groq's multimodal vision model (`meta-llama/llama-4-scout-17b-16e-instruct`).
+  - **Paste Text**: Keeps the deterministic, offline, rule-based (non-AI) parser (`parsePlainTextScenes`) supporting formats like `Scene 01 - Hero introduction - 08:00 AM`, `01 | Hero meets villain | 9:30 AM`, and `Scene 3: Chase sequence (14:00)`, alongside an optional **Smart AI Parse** button powered by `openai/gpt-oss-120b`.
+  - **Unified Review Screen**: Normalizes extracted Production Details, Scenes (with Valid / Duplicate / Invalid status checks), and Cast entries via `normalizeAiScheduleExtraction()` so coordinators review and select only verified items before applying them to the shoot.
 - **Independent Cast & Talent Scheduling (`CastManager` & `CastForm`)**: Tracks actor name, character name, individual reporting time, and optional multi-select scene assignments. Cast members sort independently by `callTime`, and deleting a scene automatically prunes its ID from every cast member's `sceneIds`.
 - **Printable Call Sheet Document (`CallSheetPreview`)**: Renders Sections A–E (Production Header, Daily Shooting Schedule, Cast Reporting Schedule, Location Information with deduplicated off-site locations, and Important Schedule Information callout) in responsive desktop tables and mobile stacked cards.
 - **In-a-Hurry Urgent On-Set Briefing & Quick Lookup (`CallSheetPreview`)**: Speeds up on-set lookup in both Coordinator Preview and Read-Only `SharedCallSheet` views without altering printed output:
@@ -55,7 +58,7 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 ## 6. Application Workflow
 
 1. **Enter Production Details**: Fill in the project name, shoot date, general call time, main location, main address, and optional coordinator contact info.
-2. **Build the Scene Schedule**: Add scenes individually via `SceneForm` or paste plain-text lines through **Import from Text** (`SceneImportDialog`). Toggle off-site locations per scene as needed; SetSync sorts scenes chronologically.
+2. **Build the Scene Schedule**: Add scenes individually via `SceneForm`, or click **Import Photo / Text** (`SceneImportDialog`) to extract Production Details, Scenes, and Cast from a paper schedule photo / messy notes (AI) or parse structured lines offline via rule-based matching. Toggle off-site locations per scene as needed; SetSync sorts scenes chronologically.
 3. **Add Cast & Talent (Optional)**: Add actors with characters, individual reporting times, and assigned scene checkboxes; SetSync sorts cast independently by reporting time.
 4. **Generate Call Sheet**: Click **Generate Call Sheet**. SetSync validates the draft (`validateForGeneration` requires valid shoot details, at least 1 scene, and no open unsubmitted scene/cast edits; 0 cast members is allowed) and switches to the formatted Preview view.
 5. **Edit & Regenerate**: Returning to the Editor and modifying any field updates the header status badge to **Changes pending regeneration** and displays a regeneration banner in Preview until **Regenerate Call Sheet** updates the snapshot.
@@ -74,6 +77,7 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 | Fonts | Google Fonts | `Space Grotesk` (500, 700) & `DM Sans` (400, 500, 700) |
 | Unit Testing | Vitest, `jsdom`, `@testing-library/react`, `@testing-library/jest-dom` | `^5.1.2` / `^31.3.0` / `^16.3.3` / `^8.0.0` |
 | Persistence & Routing | Browser `localStorage` & Hash Routing | Client-side only (`#/share/...`) |
+| Optional AI Extraction API | Vercel Serverless Function (`api/extract-schedule.js`) & Vite Dev Middleware | Groq Chat Completions (`meta-llama/llama-4-scout-17b-16e-instruct` vision, `openai/gpt-oss-120b` text; server-side `GROQ_API_KEY` only) |
 
 ---
 
@@ -81,6 +85,7 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 
 ```text
 d:\film assn\
+├── .env.example
 ├── .gitignore
 ├── index.html
 ├── package.json
@@ -88,6 +93,10 @@ d:\film assn\
 ├── README.md
 ├── vercel.json
 ├── vite.config.js
+├── api/
+│   └── extract-schedule.js             # Server-side Groq AI vision & text extraction endpoint
+├── docs/
+│   └── screenshots/                    # Verified desktop & mobile PNG screenshots
 └── src/
     ├── App.jsx                         # Top-level hash router (#/share/... vs Dashboard) + skip link
     ├── index.css                       # Tailwind v4 @import, theme tokens, Neo-Brutalist UI & @media print CSS
@@ -99,22 +108,22 @@ d:\film assn\
     │   ├── ConfirmDialog.jsx           # Native <dialog> confirmation modal
     │   ├── Header.jsx                  # Sticky .neo-header, status pill, Editor/Preview tabs, CTAs
     │   ├── SceneForm.jsx               # Add/Edit scene form with main/off-site location toggle
-    │   ├── SceneImportDialog.jsx       # Native <dialog> offline rule-based plain-text scene importer
+    │   ├── SceneImportDialog.jsx       # Native <dialog> Photo/Paper AI (meta-llama/llama-4-scout-17b-16e-instruct), Smart AI Text (openai/gpt-oss-120b) & offline rule-based importer with unified review screen
     │   ├── SceneManager.jsx            # Chronological scene schedule table & mobile cards
     │   ├── ShareDialog.jsx             # Native <dialog> static share URL builder, copy/share, warnings
     │   └── ShootDetailsForm.jsx        # Production Details form with live date/time previews
     ├── pages/
-    │   ├── Dashboard.jsx               # Editor workspace state, persistence, validation & preview orchestration
+    │   ├── Dashboard.jsx               # Editor workspace state, persistence, validation, Load Demo Shoot & preview orchestration
     │   └── SharedCallSheet.jsx         # Isolated read-only public viewer (zero localStorage access)
     └── utils/
         ├── callSheetGenerator.js       # Canonical signature, staleness check, snapshot builder
-        ├── sceneImportParser.js        # Rule-based (non-AI) plain-text scene parser
+        ├── sceneImportParser.js        # Deterministic parsePlainTextScenes & normalizeAiScheduleExtraction helpers
         ├── shareUtils.js               # UTF-8 Base64URL encode/decode, buildShareUrl, strict token validation
         ├── storage.js                  # Safe localStorage load/save/normalize/clear utilities
         ├── timeUtils.js                # Timezone-safe YYYY-MM-DD formatting, 12h/24h conversion, sorters
         ├── validation.js               # Shoot, scene, cast, and generation gate validators
         └── __tests__/
-            └── setsync.test.js         # Vitest unit test suite (22 tests)
+            └── setsync.test.js         # Vitest unit test suite (27 tests)
 ```
 
 ---
@@ -130,6 +139,13 @@ cd Syn_Studio
 
 # 2. Install dependencies
 npm install
+
+# 3. (Optional) Enable AI Paper/Photo & Smart Text Extraction locally
+# Create .env.local from .env.example and set GROQ_API_KEY (NEVER prefix with VITE_!)
+cp .env.example .env.local
+```
+
+> **Security note**: Keep the environment variable named `GROQ_API_KEY` in `.env.local` (never `VITE_GROQ_API_KEY`). Vite dev middleware (`vite.config.js`) and the Vercel serverless function (`api/extract-schedule.js`) read `GROQ_API_KEY` strictly on the server so it is never exposed in the browser JavaScript bundle. Core editing, offline rule-based text import, printing, and sharing work without any API key.
 ```
 
 ---
@@ -240,7 +256,9 @@ Print styling is defined in `src/index.css` under `@media print`:
 
 ### Vercel
 
-The repository includes `vercel.json` preconfigured for Vite (`"framework": "vite"`, `"buildCommand": "npm run build"`, `"outputDirectory": "dist"`, static SPA rewrites, immutable cache headers on `/assets/*`, and HTTP security headers on `/(.*)` including `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`), while `index.html` also includes `<meta name="referrer" content="no-referrer" />` for static hosts such as GitHub Pages:
+The repository includes `vercel.json` preconfigured for Vite (`"framework": "vite"`, `"buildCommand": "npm run build"`, `"outputDirectory": "dist"`, static SPA rewrites excluding `/assets/*` and `/api/*`, immutable cache headers on `/assets/*`, and HTTP security headers on `/(.*)` including `Content-Security-Policy` with `connect-src 'self'` and `img-src 'self' data: blob:`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`), while `index.html` also includes `<meta name="referrer" content="no-referrer" />` for static hosts such as GitHub Pages.
+
+For optional AI photo/paper-sheet extraction on Vercel, add `GROQ_API_KEY` in **Project Settings → Environment Variables** (never use a `VITE_` prefix):
 
 ```bash
 # Deploy using Vercel CLI
@@ -266,7 +284,7 @@ Or connect the Git repository directly in the Vercel dashboard — it detects `v
 - **No server sync, auth, or revocation**: There is no cloud backend, multi-user real-time collaboration, or link revocation. Anyone holding a share link can view its embedded schedule, so confidential addresses, phone numbers, or sensitive notes should not be shared publicly.
 - **URL length limits**: Very large productions can exceed messaging app URL limits (`> 4,000` characters triggers a warning) or the `16,000`-character hard cap; use **Print / Save as PDF** in those cases.
 - **Browser-local persistence**: Drafts and snapshots live in the current browser's `localStorage` (`setsync_draft_v1`, `setsync_snapshot_v1`) and do not sync across devices. Clearing site data removes local drafts.
-- **Deterministic scene import parser**: The **Import from Text** helper uses deterministic pattern matching rather than AI/NLP, so unconventional line formats are flagged for manual correction or entry.
+- **Deterministic vs. AI Schedule Extraction**: The offline **Parse Lines** importer uses deterministic rule-based pattern matching (no API key required). Optional **Photo / Paper Sheet (AI)** and **Smart AI Parse** features require a server-side `GROQ_API_KEY` and internet access from the serverless `/api/extract-schedule` endpoint; extracted items must always be reviewed in the Review screen before applying.
 
 ---
 
@@ -290,7 +308,8 @@ Or connect the Git repository directly in the Vercel dashboard — it detects `v
 
 SetSync is designed as a client-side, zero-backend application with strict input validation, snapshot isolation, and defense-in-depth browser controls:
 
-- **Zero Dangerous Sinks & Zero Outbound Runtime Network Requests**: The codebase contains zero uses of `eval`, `new Function`, `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, or `javascript:` URIs, and makes no runtime `fetch`, `XHR`, or `WebSocket` calls (`connect-src 'none'` in `vercel.json`).
+- **Zero Dangerous Sinks & Same-Origin Network Boundary**: The codebase contains zero uses of `eval`, `new Function`, `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, or `javascript:` URIs. The frontend makes no third-party API calls directly (`connect-src 'self'` in `vercel.json`); optional AI extraction calls only same-origin `/api/extract-schedule`.
+- **Server-Side API Key Isolation (`api/extract-schedule.js`, `vite.config.js`, `.env.example`)**: `GROQ_API_KEY` is read strictly on the server (`env.GROQ_API_KEY || process.env.GROQ_API_KEY`) and is never prefixed with `VITE_`, ensuring it never enters client bundles. `/api/extract-schedule` enforces `POST`-only requests, `4.5MB` / `20,000`-character payload caps, strict `data:image/(jpeg|jpg|png|webp);base64,` MIME checks, and sanitized error responses without leaking credentials.
 - **Untrusted `#/share/<token>` Token Validation (`src/utils/shareUtils.js`)**:
   - Enforces `URL_HARD_MAX_LENGTH` (`16000` characters) on both outgoing (`buildShareUrl`) and incoming (`parseAndValidateShareToken`) tokens before Base64URL/JSON decoding, with a soft warning above `URL_SOFT_WARN_LENGTH` (`4000`).
   - Validates strict unpadded Base64URL syntax (`BASE64URL_RE`: `/^[A-Za-z0-9_-]+$/`) and decodes UTF-8 fatally (`new TextDecoder('utf-8', { fatal: true })`), rejecting malformed, truncated, or corrupted payloads.
@@ -303,6 +322,6 @@ SetSync is designed as a client-side, zero-backend application with strict input
   - Guards optional `shoot.contactName`, `shoot.contactPhone`, `shootDate`, and `generalCallTime` with explicit `typeof === 'string'` checks before calling string methods.
   - Sanitizes contact phone numbers with `.replace(/(?!^\+)[^\d]/g, '')` and renders an interactive `<a href="tel:...">` link only when dialable digits (`/\d/`) exist, preventing arbitrary scheme injection.
 - **HTTP & Browser Security Headers (`vercel.json`, `index.html`)**:
-  - `vercel.json` sets `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+  - `vercel.json` sets `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
   - `index.html` adds `<meta name="referrer" content="no-referrer" />` across static hosts.
   - **Honest Threat Boundaries**: Share URLs encode unencrypted static snapshots inside the URL fragment (`#`); anyone holding the share URL can read the embedded shoot details, scenes, and cast schedule, and shared links cannot be revoked once distributed.

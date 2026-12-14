@@ -42,7 +42,15 @@ import {
   URL_HARD_MAX_LENGTH,
   URL_SOFT_WARN_LENGTH,
 } from '../shareUtils.js';
-import { parsePlainTextScenes } from '../sceneImportParser.js';
+import {
+  normalizeAiScheduleExtraction,
+  parsePlainTextScenes,
+} from '../sceneImportParser.js';
+import handler, {
+  extractScheduleFromPayload,
+  GROQ_IMAGE_MODEL,
+  GROQ_TEXT_MODEL,
+} from '../../../api/extract-schedule.js';
 
 function createValidDraft() {
   return {
@@ -726,6 +734,281 @@ describe('sceneImportParser', () => {
     expect(result.items[4].status).toBe('duplicate');
     expect(result.items[5].status).toBe('invalid');
     expect(result.items[6].status).toBe('invalid');
+  });
+
+  it('normalizes AI-extracted shoot, scenes (duplicates & off-site flag), and cast cleanly', () => {
+    const existingScenes = [
+      { id: 's1', sceneNumber: '01', description: 'Existing', scheduledTime: '07:00' },
+    ];
+
+    const normalized = normalizeAiScheduleExtraction(
+      {
+        shoot: {
+          productionName: '  Night Runner ',
+          shootDate: '2026-12-20',
+          generalCallTime: '7:00 am',
+          mainLocation: ' Studio B ',
+          mainAddress: ' 55 Film City Rd ',
+          contactName: ' Meera ',
+          contactPhone: '+91 98111 22233',
+        },
+        scenes: [
+          {
+            sceneNumber: ' 01 ',
+            description: 'Already exists',
+            scheduledTime: '08:00 AM',
+            location: '',
+            address: '',
+          },
+          {
+            sceneNumber: '02',
+            description: 'Main stage briefing',
+            scheduledTime: '9:30 am',
+            location: '',
+            address: '',
+          },
+          {
+            sceneNumber: '03',
+            description: 'Harbor shootout',
+            scheduledTime: '2 PM',
+            location: 'Pier 9',
+            address: '42 Harbor Rd',
+          },
+          {
+            sceneNumber: '03',
+            description: 'Batch duplicate',
+            scheduledTime: '15:00',
+            location: '',
+            address: '',
+          },
+          {
+            sceneNumber: '04',
+            description: 'Missing time',
+            scheduledTime: 'invalid-time',
+          },
+        ],
+        cast: [
+          {
+            actorName: 'Asha Mehta',
+            characterName: 'Lead',
+            callTime: '6:30 am',
+            sceneNumbers: ['02', '03', ' 02 '],
+          },
+          {
+            actorName: 'Incomplete Cast',
+            characterName: '',
+            callTime: '08:00',
+            sceneNumbers: ['02'],
+          },
+        ],
+      },
+      existingScenes
+    );
+
+    expect(normalized.hasShootData).toBe(true);
+    expect(normalized.shoot).toEqual({
+      productionName: 'Night Runner',
+      shootDate: '2026-12-20',
+      generalCallTime: '07:00',
+      mainLocation: 'Studio B',
+      mainAddress: '55 Film City Rd',
+      contactName: 'Meera',
+      contactPhone: '+91 98111 22233',
+    });
+
+    expect(normalized.validSceneCount).toBe(2);
+    expect(normalized.invalidSceneCount).toBe(3);
+    expect(normalized.scenes[0].status).toBe('duplicate');
+    expect(normalized.scenes[1]).toMatchObject({
+      valid: true,
+      sceneNumber: '02',
+      scheduledTime: '09:30',
+      useMainLocation: true,
+    });
+    expect(normalized.scenes[2]).toMatchObject({
+      valid: true,
+      sceneNumber: '03',
+      scheduledTime: '14:00',
+      useMainLocation: false,
+      location: 'Pier 9',
+      address: '42 Harbor Rd',
+    });
+    expect(normalized.scenes[3].status).toBe('duplicate');
+    expect(normalized.scenes[4].status).toBe('invalid');
+
+    expect(normalized.validCastCount).toBe(1);
+    expect(normalized.invalidCastCount).toBe(1);
+    expect(normalized.cast[0]).toMatchObject({
+      valid: true,
+      actorName: 'Asha Mehta',
+      characterName: 'Lead',
+      callTime: '06:30',
+      sceneNumbers: ['02', '03'],
+    });
+    expect(normalized.cast[1].valid).toBe(false);
+
+    // Invalid shootDate in AI response is sanitized to empty string
+    const badDate = normalizeAiScheduleExtraction({
+      shoot: { shootDate: '2026-02-30', generalCallTime: '99:99' },
+      scenes: [],
+      cast: [],
+    });
+    expect(badDate.shoot.shootDate).toBe('');
+    expect(badDate.shoot.generalCallTime).toBe('');
+  });
+});
+
+describe('extractScheduleFromPayload (server endpoint)', () => {
+  it('returns 503 when GROQ_API_KEY is missing and 405 on non-POST handler requests', async () => {
+    const res = await extractScheduleFromPayload({
+      body: { mode: 'text', text: 'Scene 1 - Intro - 08:00 AM' },
+      apiKey: '',
+    });
+    expect(res.status).toBe(503);
+    expect(res.data.ok).toBe(false);
+    expect(res.data.error).toMatch(/GROQ_API_KEY/i);
+
+    const mockRes = {
+      statusCode: 0,
+      headers: {},
+      body: null,
+      setHeader(k, v) {
+        this.headers[k] = v;
+      },
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await handler({ method: 'GET' }, mockRes);
+    expect(mockRes.statusCode).toBe(405);
+    expect(mockRes.body.ok).toBe(false);
+  });
+
+  it('rejects invalid image MIME types and unsupported modes with 400', async () => {
+    const badMime = await extractScheduleFromPayload({
+      body: { mode: 'image', imageDataUrl: 'data:image/gif;base64,R0lGODlh' },
+      apiKey: 'gsk_dummy_key',
+    });
+    expect(badMime.status).toBe(400);
+    expect(badMime.data.ok).toBe(false);
+
+    const badMode = await extractScheduleFromPayload({
+      body: { mode: 'audio', text: 'hello' },
+      apiKey: 'gsk_dummy_key',
+    });
+    expect(badMode.status).toBe(400);
+    expect(badMode.data.ok).toBe(false);
+  });
+
+  it('calls Groq Scout vision model for image mode and GPT-OSS-120B for text mode', async () => {
+    const fakeExtracted = {
+      shoot: {
+        productionName: 'Paper Call Sheet',
+        shootDate: '2026-12-20',
+        generalCallTime: '07:00',
+        mainLocation: 'Stage 1',
+        mainAddress: 'Mumbai',
+        contactName: '',
+        contactPhone: '',
+      },
+      scenes: [
+        {
+          sceneNumber: '01',
+          description: 'Opening shot',
+          scheduledTime: '08:00',
+          location: '',
+          address: '',
+        },
+      ],
+      cast: [],
+    };
+
+    const imageFetch = vi.fn(async (_url, init) => {
+      const sentBody = JSON.parse(init.body);
+      expect(sentBody.model).toBe(GROQ_IMAGE_MODEL);
+      expect(GROQ_IMAGE_MODEL).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+      expect(sentBody.messages[0].content[1].type).toBe('image_url');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: `\`\`\`json\n${JSON.stringify(fakeExtracted)}\n\`\`\`` } }],
+        }),
+      };
+    });
+
+    const imageRes = await extractScheduleFromPayload({
+      body: { mode: 'image', imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: imageFetch,
+    });
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(imageRes.status).toBe(200);
+    expect(imageRes.data.ok).toBe(true);
+    expect(imageRes.data.model).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(imageRes.data.extracted.shoot.productionName).toBe('Paper Call Sheet');
+
+    const textFetch = vi.fn(async (_url, init) => {
+      const sentBody = JSON.parse(init.body);
+      expect(sentBody.model).toBe(GROQ_TEXT_MODEL);
+      expect(GROQ_TEXT_MODEL).toBe('openai/gpt-oss-120b');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify(fakeExtracted) } }],
+        }),
+      };
+    });
+
+    const textRes = await extractScheduleFromPayload({
+      body: { mode: 'text', text: 'Shoot tomorrow 7am Stage 1, Sc 01 Opening 8am' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: textFetch,
+    });
+    expect(textFetch).toHaveBeenCalledTimes(1);
+    expect(textRes.status).toBe(200);
+    expect(textRes.data.model).toBe('openai/gpt-oss-120b');
+  });
+
+  it('handles malformed AI JSON cleanly and never leaks API keys in error messages', async () => {
+    const secretKey = 'gsk_secret_token_never_leak_999';
+
+    const malformedFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{ message: { content: 'Not valid JSON {oops' } }],
+      }),
+    }));
+    const badJsonRes = await extractScheduleFromPayload({
+      body: { mode: 'text', text: 'Scene 1' },
+      apiKey: secretKey,
+      fetchImpl: malformedFetch,
+    });
+    expect(badJsonRes.status).toBe(502);
+    expect(badJsonRes.data.ok).toBe(false);
+
+    const leakyErrorFetch = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({
+        error: { message: `Upstream error with key ${secretKey}` },
+      }),
+    }));
+    const errRes = await extractScheduleFromPayload({
+      body: { mode: 'text', text: 'Scene 1' },
+      apiKey: secretKey,
+      fetchImpl: leakyErrorFetch,
+    });
+    expect(errRes.status).toBe(500);
+    expect(errRes.data.ok).toBe(false);
+    expect(errRes.data.error).not.toContain(secretKey);
   });
 });
 

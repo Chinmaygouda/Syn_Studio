@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Clock,
   Film,
   FileText,
@@ -10,7 +11,6 @@ import {
 } from 'lucide-react';
 import { formatTime12h, sortScenesChronologically } from '../utils/timeUtils';
 import { SceneForm } from './SceneForm';
-import { SceneImportDialog } from './SceneImportDialog';
 
 /**
  * Scene Schedule manager: renders inline Add/Edit SceneForm, batch plain-text import dialog,
@@ -28,9 +28,8 @@ export function SceneManager({
   onStartEditScene,
   onCancelEditScene,
   onDeleteScene,
-  onImportScenes,
+  onOpenImport,
 }) {
-  const [importOpen, setImportOpen] = useState(false);
   const formAnchorRef = useRef(null);
 
   const sortedScenes = useMemo(() => sortScenesChronologically(scenes), [scenes]);
@@ -105,11 +104,12 @@ export function SceneManager({
 
         <button
           type="button"
-          onClick={() => setImportOpen(true)}
+          onClick={() => onOpenImport?.()}
           className="neo-btn neo-btn-cream neo-btn-sm"
         >
+          <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
           <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>Import from Text</span>
+          <span>Import Photo / Text</span>
         </button>
       </div>
 
@@ -143,8 +143,8 @@ export function SceneManager({
             No scenes added yet
           </p>
           <p className="text-sm text-[#4c574f] max-w-md mx-auto">
-            Add your first scene above, or click <strong>Import from Text</strong> to paste
-            multiple scene lines at once.
+            Add your first scene above, or click <strong>Import Photo / Text</strong> to extract a
+            paper schedule photo or paste scene lines.
           </p>
         </div>
       ) : (
@@ -288,13 +288,6 @@ export function SceneManager({
           </div>
         </>
       )}
-
-      <SceneImportDialog
-        open={importOpen}
-        existingScenes={scenes}
-        onImportScenes={(validItems) => onImportScenes?.(validItems)}
-        onClose={() => setImportOpen(false)}
-      />
     </section>
   );
 }
