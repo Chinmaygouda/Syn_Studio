@@ -91,6 +91,29 @@ export function formatTime12h(timeStr) {
 }
 
 /**
+ * Formats a 24-hour "HH:mm" time string according to preference ('12h' or '24h').
+ * Returns "" if invalid.
+ */
+export function formatTimeDisplay(timeStr, timeFormat = '12h') {
+  if (!isValid24hTime(timeStr)) return '';
+  if (timeFormat === '24h') {
+    return timeStr.trim();
+  }
+  return formatTime12h(timeStr);
+}
+
+/**
+ * Returns today's local calendar date formatted as "YYYY-MM-DD" (never shifted by UTC).
+ */
+export function getTodayLocalIsoDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
  * Converts a 24-hour "HH:mm" string into minutes since midnight (0..1439),
  * or Infinity if the input is invalid.
  */

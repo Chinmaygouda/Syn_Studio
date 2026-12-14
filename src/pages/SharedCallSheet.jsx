@@ -1,12 +1,15 @@
-import { useMemo } from 'react';
-import { Clapperboard, Eye, FileWarning, ArrowRight } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Clapperboard, Eye, FileWarning, ArrowRight, Loader2 } from 'lucide-react';
 import { CallSheetPreview } from '../components/CallSheetPreview.jsx';
 import {
+  COMPRESSED_V2_PREFIX,
   extractShareTokenFromHash,
   parseAndValidateShareToken,
+  parseAndValidateShareTokenAsync,
 } from '../utils/shareUtils.js';
 
 export function SharedCallSheet({ hashToken }) {
+  const [timeFormat, setTimeFormat] = useState('12h');
   const effectiveToken = useMemo(() => {
     if (typeof hashToken === 'string') return hashToken;
     if (typeof window !== 'undefined') {
@@ -15,10 +18,35 @@ export function SharedCallSheet({ hashToken }) {
     return '';
   }, [hashToken]);
 
-  const parsedResult = useMemo(
-    () => parseAndValidateShareToken(effectiveToken),
-    [effectiveToken]
-  );
+  const isCompressedToken = effectiveToken.trim().startsWith(COMPRESSED_V2_PREFIX);
+
+  const syncParsedResult = useMemo(() => {
+    if (isCompressedToken) return null;
+    return parseAndValidateShareToken(effectiveToken);
+  }, [effectiveToken, isCompressedToken]);
+
+  const [asyncParsedResult, setAsyncParsedResult] = useState(null);
+
+  useEffect(() => {
+    if (!isCompressedToken) {
+      setAsyncParsedResult(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setAsyncParsedResult(null);
+    parseAndValidateShareTokenAsync(effectiveToken).then((result) => {
+      if (!cancelled) {
+        setAsyncParsedResult(result);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveToken, isCompressedToken]);
+
+  const parsedResult = isCompressedToken ? asyncParsedResult : syncParsedResult;
 
   const handleOpenEditor = (event) => {
     if (event) event.preventDefault();
@@ -63,11 +91,23 @@ export function SharedCallSheet({ hashToken }) {
         id="main-content"
         className="flex-1 mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-8 print:max-w-none print:p-0"
       >
-        {parsedResult.ok ? (
+        {parsedResult === null ? (
+          <section
+            aria-label="Loading shared call sheet"
+            className="mx-auto max-w-2xl mt-6 neo-card p-6 sm:p-8 flex items-center gap-3"
+          >
+            <Loader2 className="w-5 h-5 animate-spin shrink-0" aria-hidden="true" />
+            <p className="font-display font-bold text-base">Opening shared call sheet...</p>
+          </section>
+        ) : parsedResult.ok ? (
           <CallSheetPreview
             snapshot={parsedResult.snapshot}
             isPublic={true}
             isOutdated={false}
+            timeFormat={timeFormat}
+            onToggleTimeFormat={(next) =>
+              setTimeFormat(next === '24h' || next === '12h' ? next : '12h')
+            }
             onPrint={() => window.print()}
           />
         ) : (

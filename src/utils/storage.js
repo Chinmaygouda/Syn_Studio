@@ -1,5 +1,8 @@
 export const DRAFT_STORAGE_KEY = 'setsync_draft_v1';
 export const SNAPSHOT_STORAGE_KEY = 'setsync_snapshot_v1';
+export const PREFS_STORAGE_KEY = 'setsync_prefs_v1';
+export const HISTORY_STORAGE_KEY = 'setsync_history_v1';
+export const MAX_HISTORY_ENTRIES = 20;
 
 let fallbackCounter = 0;
 
@@ -35,21 +38,32 @@ function getLocalStorageSafely() {
   }
 }
 
+function sanitizeShootFields(rawShoot) {
+  const src = isPlainObject(rawShoot) ? rawShoot : {};
+  return {
+    productionName: safeString(src.productionName),
+    shootDate: safeString(src.shootDate),
+    generalCallTime: safeString(src.generalCallTime),
+    mainLocation: safeString(src.mainLocation),
+    mainAddress: safeString(src.mainAddress),
+    contactName: safeString(src.contactName),
+    contactPhone: safeString(src.contactPhone),
+    issuerName: safeString(src.issuerName),
+    issuerRole: safeString(src.issuerRole),
+    shootDay: safeString(src.shootDay),
+    parkingInfo: safeString(src.parkingInfo),
+    hospitalInfo: safeString(src.hospitalInfo),
+    productionNotes: safeString(src.productionNotes),
+  };
+}
+
 /**
  * Creates a clean empty SetSync v1 draft object.
  */
 export function createEmptyDraft() {
   return {
     schemaVersion: 1,
-    shoot: {
-      productionName: '',
-      shootDate: '',
-      generalCallTime: '',
-      mainLocation: '',
-      mainAddress: '',
-      contactName: '',
-      contactPhone: '',
-    },
+    shoot: sanitizeShootFields({}),
     scenes: [],
     cast: [],
   };
@@ -82,16 +96,7 @@ export function normalizeDraft(raw) {
   const empty = createEmptyDraft();
   if (!isPlainObject(raw)) return empty;
 
-  const rawShoot = isPlainObject(raw.shoot) ? raw.shoot : {};
-  const shoot = {
-    productionName: safeString(rawShoot.productionName),
-    shootDate: safeString(rawShoot.shootDate),
-    generalCallTime: safeString(rawShoot.generalCallTime),
-    mainLocation: safeString(rawShoot.mainLocation),
-    mainAddress: safeString(rawShoot.mainAddress),
-    contactName: safeString(rawShoot.contactName),
-    contactPhone: safeString(rawShoot.contactPhone),
-  };
+  const shoot = sanitizeShootFields(raw.shoot);
 
   const seenSceneIds = new Set();
   const scenes = [];
@@ -251,15 +256,7 @@ function normalizeSnapshot(raw) {
     return null;
   }
 
-  const shoot = {
-    productionName: safeString(raw.shoot.productionName),
-    shootDate: safeString(raw.shoot.shootDate),
-    generalCallTime: safeString(raw.shoot.generalCallTime),
-    mainLocation: safeString(raw.shoot.mainLocation),
-    mainAddress: safeString(raw.shoot.mainAddress),
-    contactName: safeString(raw.shoot.contactName),
-    contactPhone: safeString(raw.shoot.contactPhone),
-  };
+  const shoot = sanitizeShootFields(raw.shoot);
 
   const seenSceneIds = new Set();
   const sceneById = new Map();
@@ -294,6 +291,17 @@ function normalizeSnapshot(raw) {
       resolvedLocation,
       resolvedAddress,
     };
+    if (Array.isArray(item.requiredCast)) {
+      sanitizedScene.requiredCast = item.requiredCast
+        .filter(isPlainObject)
+        .map((rc) => ({
+          id: safeString(rc.id).trim() || generateStableId('cast'),
+          actorName: safeString(rc.actorName),
+          characterName: safeString(rc.characterName),
+          callTime: safeString(rc.callTime),
+        }))
+        .filter((rc) => rc.actorName);
+    }
     scenes.push(sanitizedScene);
     sceneById.set(id, sanitizedScene);
   }
@@ -456,5 +464,339 @@ export function clearAllLocalData() {
       error: err?.message || 'Unable to clear SetSync local storage.',
     };
   }
+}
+
+function normalizePreferences(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  return {
+    issuerName: safeString(src.issuerName),
+    issuerRole: safeString(src.issuerRole),
+    timeFormat: src.timeFormat === '24h' ? '24h' : '12h',
+  };
+}
+
+/**
+ * Loads studio preferences safely from localStorage.
+ * Returns { issuerName, issuerRole, timeFormat }.
+ */
+export function loadPreferences() {
+  const storage = getLocalStorageSafely();
+  if (!storage) {
+    return normalizePreferences({});
+  }
+
+  try {
+    const rawText = storage.getItem(PREFS_STORAGE_KEY);
+    if (!rawText) return normalizePreferences({});
+    const parsed = JSON.parse(rawText);
+    return normalizePreferences(parsed);
+  } catch {
+    return normalizePreferences({});
+  }
+}
+
+/**
+ * Saves studio preferences safely to localStorage.
+ * Returns { ok, error }.
+ */
+export function savePreferences(prefs) {
+  const storage = getLocalStorageSafely();
+  if (!storage) {
+    return { ok: false, error: 'Local storage is unavailable in this browser.' };
+  }
+
+  try {
+    const normalized = normalizePreferences(prefs);
+    storage.setItem(PREFS_STORAGE_KEY, JSON.stringify(normalized));
+    return { ok: true, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || 'Unable to save studio preferences.',
+    };
+  }
+}
+
+function sanitizeHistoryEntries(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seenIds = new Set();
+  const sanitized = [];
+
+  for (const item of rawList) {
+    if (!isPlainObject(item)) continue;
+    const id = safeString(item.id).trim();
+    if (!id || seenIds.has(id)) continue;
+    if (!isPlainObject(item.draft)) continue;
+
+    seenIds.add(id);
+    sanitized.push({
+      id,
+      updatedAt: safeString(item.updatedAt) || new Date().toISOString(),
+      draft: normalizeDraft(item.draft),
+      snapshot: item.snapshot ? normalizeSnapshot(item.snapshot) : null,
+    });
+
+    if (sanitized.length >= MAX_HISTORY_ENTRIES) break;
+  }
+
+  return sanitized;
+}
+
+function writeShootHistory(storage, entries) {
+  try {
+    const capped = entries.slice(0, MAX_HISTORY_ENTRIES);
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(capped));
+    return { ok: true, entries: capped, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      entries,
+      error: err?.message || 'Unable to save shoot history to local storage.',
+    };
+  }
+}
+
+/**
+ * Loads saved shoots history safely from localStorage.
+ */
+export function loadShootHistory() {
+  const storage = getLocalStorageSafely();
+  if (!storage) return [];
+
+  try {
+    const rawText = storage.getItem(HISTORY_STORAGE_KEY);
+    if (!rawText) return [];
+    const parsed = JSON.parse(rawText);
+    return sanitizeHistoryEntries(parsed);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Inserts or updates a shoot entry in local history (capped at MAX_HISTORY_ENTRIES).
+ * Returns { ok, entries, entryId, error }.
+ */
+export function upsertShootHistoryEntry({ id, draft, snapshot = null } = {}) {
+  const existingEntries = loadShootHistory();
+  const entryId = safeString(id).trim() || generateStableId('shoot');
+  const nextEntry = {
+    id: entryId,
+    updatedAt: new Date().toISOString(),
+    draft: normalizeDraft(draft),
+    snapshot: snapshot ? normalizeSnapshot(snapshot) : null,
+  };
+
+  const nextEntries = [
+    nextEntry,
+    ...existingEntries.filter((entry) => entry.id !== entryId),
+  ].slice(0, MAX_HISTORY_ENTRIES);
+
+  const storage = getLocalStorageSafely();
+  if (!storage) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      entryId,
+      error: 'Local storage is unavailable in this browser.',
+    };
+  }
+
+  const writeResult = writeShootHistory(storage, nextEntries);
+  if (!writeResult.ok) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      entryId,
+      error: writeResult.error,
+    };
+  }
+
+  return {
+    ok: true,
+    entries: writeResult.entries,
+    entryId,
+    error: null,
+  };
+}
+
+/**
+ * Deletes a shoot entry by ID from local history.
+ * Returns { ok, entries, error }.
+ */
+export function deleteShootHistoryEntry(entryId) {
+  const existingEntries = loadShootHistory();
+  const cleanId = safeString(entryId).trim();
+  const nextEntries = existingEntries.filter((entry) => entry.id !== cleanId);
+
+  const storage = getLocalStorageSafely();
+  if (!storage) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      error: 'Local storage is unavailable in this browser.',
+    };
+  }
+
+  const writeResult = writeShootHistory(storage, nextEntries);
+  if (!writeResult.ok) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      error: writeResult.error,
+    };
+  }
+
+  return {
+    ok: true,
+    entries: writeResult.entries,
+    error: null,
+  };
+}
+
+/**
+ * Duplicates a saved shoot entry with fresh scene/cast IDs, "(Copy)" title suffix,
+ * and cleared snapshot so it can be edited independently.
+ * Returns { ok, entries, duplicated, error }.
+ */
+export function duplicateShootHistoryEntry(entryId) {
+  const existingEntries = loadShootHistory();
+  const cleanId = safeString(entryId).trim();
+  const source = existingEntries.find((entry) => entry.id === cleanId);
+
+  if (!source) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      duplicated: null,
+      error: 'Saved shoot entry was not found.',
+    };
+  }
+
+  const sceneIdMap = new Map();
+  const clonedScenes = source.draft.scenes.map((scene) => {
+    const newSceneId = generateStableId('scene');
+    sceneIdMap.set(scene.id, newSceneId);
+    return {
+      ...scene,
+      id: newSceneId,
+    };
+  });
+
+  const clonedCast = source.draft.cast.map((member) => ({
+    ...member,
+    id: generateStableId('cast'),
+    sceneIds: (member.sceneIds || [])
+      .map((oldId) => sceneIdMap.get(oldId))
+      .filter(Boolean),
+  }));
+
+  const baseName = source.draft.shoot.productionName.trim() || 'Untitled Shoot';
+  const clonedDraft = {
+    schemaVersion: 1,
+    shoot: {
+      ...source.draft.shoot,
+      productionName: `${baseName} (Copy)`,
+    },
+    scenes: clonedScenes,
+    cast: clonedCast,
+  };
+
+  const duplicated = {
+    id: generateStableId('shoot'),
+    updatedAt: new Date().toISOString(),
+    draft: normalizeDraft(clonedDraft),
+    snapshot: null,
+  };
+
+  const nextEntries = [duplicated, ...existingEntries].slice(0, MAX_HISTORY_ENTRIES);
+
+  const storage = getLocalStorageSafely();
+  if (!storage) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      duplicated: null,
+      error: 'Local storage is unavailable in this browser.',
+    };
+  }
+
+  const writeResult = writeShootHistory(storage, nextEntries);
+  if (!writeResult.ok) {
+    return {
+      ok: false,
+      entries: existingEntries,
+      duplicated: null,
+      error: writeResult.error,
+    };
+  }
+
+  return {
+    ok: true,
+    entries: writeResult.entries,
+    duplicated,
+    error: null,
+  };
+}
+
+/**
+ * Serializes a SetSync draft into pretty JSON backup text.
+ */
+export function exportDraftJson(draft) {
+  const normalized = normalizeDraft(draft);
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      shoot: normalized.shoot,
+      scenes: normalized.scenes,
+      cast: normalized.cast,
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Parses and validates a JSON backup string into a normalized v1 SetSync draft.
+ * Returns { ok, draft, error }.
+ */
+export function importDraftFromJson(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return {
+      ok: false,
+      draft: null,
+      error: 'Selected JSON file is empty.',
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      ok: false,
+      draft: null,
+      error: 'Invalid JSON file format. Please choose a valid SetSync .json backup.',
+    };
+  }
+
+  if (
+    !isPlainObject(parsed) ||
+    parsed.schemaVersion !== 1 ||
+    !isPlainObject(parsed.shoot)
+  ) {
+    return {
+      ok: false,
+      draft: null,
+      error: 'Unsupported JSON structure. Expected a SetSync v1 backup file.',
+    };
+  }
+
+  return {
+    ok: true,
+    draft: normalizeDraft(parsed),
+    error: null,
+  };
 }
 

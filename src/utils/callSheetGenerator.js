@@ -21,6 +21,12 @@ function canonicalizeShoot(shoot) {
     mainAddress: cleanTrim(src.mainAddress),
     contactName: cleanTrim(src.contactName),
     contactPhone: cleanTrim(src.contactPhone),
+    issuerName: cleanTrim(src.issuerName),
+    issuerRole: cleanTrim(src.issuerRole),
+    shootDay: cleanTrim(src.shootDay),
+    parkingInfo: cleanTrim(src.parkingInfo),
+    hospitalInfo: cleanTrim(src.hospitalInfo),
+    productionNotes: cleanTrim(src.productionNotes),
   };
 }
 
@@ -180,12 +186,33 @@ export function buildCallSheetSnapshot(draft) {
     };
   });
 
+  // Enrich each scene with chronologically ordered cast required for that scene
+  const requiredCastBySceneId = new Map();
+  for (const member of sortedCast) {
+    for (const sid of member.sceneIds) {
+      if (!requiredCastBySceneId.has(sid)) {
+        requiredCastBySceneId.set(sid, []);
+      }
+      requiredCastBySceneId.get(sid).push({
+        id: member.id,
+        actorName: member.actorName,
+        characterName: member.characterName,
+        callTime: member.callTime,
+      });
+    }
+  }
+
+  const enrichedScenes = sortedScenes.map((scene) => ({
+    ...scene,
+    requiredCast: scene.id ? requiredCastBySceneId.get(scene.id) || [] : [],
+  }));
+
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     sourceSignature: computeDraftSignature(safeDraft),
     shoot,
-    scenes: sortedScenes,
+    scenes: enrichedScenes,
     cast: sortedCast,
     locations: {
       main: {

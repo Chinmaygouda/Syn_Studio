@@ -1,4 +1,12 @@
-import { Clapperboard, Eye, FileEdit, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  Clapperboard,
+  Clock,
+  Eye,
+  FileEdit,
+  FolderOpen,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
 
 const STATUS_META = {
   draft: {
@@ -24,43 +32,49 @@ const STATUS_META = {
 };
 
 /**
- * Sticky full-bleed VTUMATE-style header with SetSync branding, live persistence/generation
- * status pill, Editor/Preview view tabs, New Shoot / Clear action, and Generate Call Sheet CTA.
+ * Sticky VTUMATE-style header arranged in 2 compact mobile rows while keeping >=44px touch targets:
+ * Row 1: SetSync brand + live status pill + 12h/24h time format toggle.
+ * Row 2: Workspace drawer, Editor/Preview tabs (when snapshot exists), Clear, and Generate CTA.
  */
 export function Header({
   statusState = 'draft',
   hasSnapshot = false,
   viewMode = 'editor',
+  historyCount = 0,
+  timeFormat = '12h',
   onChangeView,
+  onOpenWorkspace,
+  onToggleTimeFormat,
   onRequestNewShoot,
   onGenerateCallSheet,
 }) {
   const status = STATUS_META[statusState] || STATUS_META.draft;
+  const nextTimeFormat = timeFormat === '24h' ? '12h' : '24h';
 
   return (
     <header className="neo-header no-print">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Brand mark + Live Status */}
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        {/* Row 1 Left: Brand mark + Live Status */}
+        <div className="order-1 flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
           <a
             href="#/"
             onClick={(e) => {
               e.preventDefault();
               onChangeView?.('editor');
             }}
-            className="inline-flex items-center gap-2.5 text-[#202720] no-underline focus-visible:outline-3 focus-visible:outline-[#007d68]"
+            className="inline-flex items-center gap-2 text-[#202720] no-underline shrink-0 focus-visible:outline-3 focus-visible:outline-[#007d68]"
           >
             <span
-              className="inline-flex items-center justify-center w-10 h-10 bg-[#f9db65] border-2 border-[#202720] neo-shadow-sm shrink-0"
+              className="inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 bg-[#f9db65] border-2 border-[#202720] neo-shadow-sm shrink-0"
               aria-hidden="true"
             >
-              <Clapperboard className="w-5 h-5 text-[#202720]" />
+              <Clapperboard className="w-4 h-4 sm:w-5 sm:h-5 text-[#202720]" />
             </span>
-            <span className="brand text-xl sm:text-2xl font-bold">SetSync</span>
+            <span className="brand text-lg sm:text-2xl font-bold">SetSync</span>
           </a>
 
           <span
-            className={`${status.badgeClass} shrink-0`}
+            className={`${status.badgeClass} px-2 py-0.5 text-xs sm:px-2.5 sm:py-1 sm:text-[0.8125rem] max-w-full`}
             role="status"
             aria-live="polite"
             title={`Current status: ${status.label}`}
@@ -70,19 +84,45 @@ export function Header({
               style={{ backgroundColor: status.dotColor }}
               aria-hidden="true"
             />
-            <span>{status.label}</span>
+            <span className="truncate">{status.label}</span>
           </span>
         </div>
 
-        {/* Right: Responsive wrap controls (no hamburger menu, >=44px touch targets) */}
-        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 w-full md:w-auto justify-start md:justify-end">
+        {/* Row 1 Right (mobile) / Inline (desktop): Compact 12h / 24h Toggle */}
+        <button
+          type="button"
+          onClick={() => onToggleTimeFormat?.()}
+          aria-label={`Time format: ${timeFormat}. Switch to ${nextTimeFormat}`}
+          title={`Switch time display to ${nextTimeFormat}`}
+          className="order-2 md:ml-auto shrink-0 neo-btn neo-btn-paper neo-btn-sm px-2.5 sm:px-3"
+        >
+          <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{timeFormat === '24h' ? '24h' : '12h'}</span>
+        </button>
+
+        {/* Row 2 (mobile) / Right controls (desktop): Workspace, Tabs, Clear, Generate */}
+        <div className="order-3 w-full md:w-auto flex flex-wrap items-center gap-1.5 sm:gap-2.5">
+          <button
+            type="button"
+            onClick={() => onOpenWorkspace?.()}
+            className="neo-btn neo-btn-cream neo-btn-sm px-2.5 sm:px-3 text-xs sm:text-sm"
+          >
+            <FolderOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Workspace</span>
+            {historyCount > 0 && (
+              <span className="px-1.5 py-0.5 text-xs font-bold bg-[#fffdf5] border border-[#202720]">
+                {historyCount}
+              </span>
+            )}
+          </button>
+
           {hasSnapshot && (
-            <nav aria-label="Workspace view" className="flex items-center gap-2">
+            <nav aria-label="Workspace view" className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => onChangeView?.('editor')}
                 aria-current={viewMode === 'editor' ? 'page' : undefined}
-                className={`neo-nav-pill ${
+                className={`neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem] ${
                   viewMode === 'editor' ? 'neo-nav-pill-active' : ''
                 }`}
               >
@@ -93,7 +133,7 @@ export function Header({
                 type="button"
                 onClick={() => onChangeView?.('preview')}
                 aria-current={viewMode === 'preview' ? 'page' : undefined}
-                className={`neo-nav-pill ${
+                className={`neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem] ${
                   viewMode === 'preview' ? 'neo-nav-pill-active' : ''
                 }`}
               >
@@ -106,19 +146,25 @@ export function Header({
           <button
             type="button"
             onClick={() => onRequestNewShoot?.()}
-            className="neo-btn neo-btn-paper neo-btn-sm"
+            className="neo-btn neo-btn-paper neo-btn-sm px-2.5 sm:px-3 text-xs sm:text-sm"
           >
             <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>New Shoot / Clear</span>
+            <span>
+              <span className="sm:hidden">Clear</span>{' '}
+              <span className="hidden sm:inline">New Shoot / Clear</span>
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => onGenerateCallSheet?.()}
-            className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
+            className="neo-btn neo-btn-gold border-[3px] neo-shadow-md px-3 sm:px-4 text-xs sm:text-[0.9375rem]"
           >
             <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Generate Call Sheet</span>
+            <span>
+              <span className="sm:hidden">Generate</span>{' '}
+              <span className="hidden sm:inline">Generate Call Sheet</span>
+            </span>
           </button>
         </div>
       </div>
@@ -127,4 +173,3 @@ export function Header({
 }
 
 export default Header;
-

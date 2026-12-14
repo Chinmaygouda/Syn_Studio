@@ -9,7 +9,7 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
-import { formatTime12h, sortScenesChronologically } from '../utils/timeUtils';
+import { formatTimeDisplay, sortScenesChronologically } from '../utils/timeUtils';
 import { SceneForm } from './SceneForm';
 
 /**
@@ -22,6 +22,7 @@ export function SceneManager({
   mainAddress = '',
   editingSceneId = null,
   scheduleErrors = {},
+  timeFormat = '12h',
   resetSignal = 0,
   onAddScene,
   onUpdateScene,
@@ -176,7 +177,7 @@ export function SceneManager({
                         <span className="neo-badge neo-badge-gold">{scene.sceneNumber}</span>
                       </td>
                       <td className="py-3 px-3.5 align-top whitespace-nowrap font-bold text-sm">
-                        {formatTime12h(scene.scheduledTime) || scene.scheduledTime}
+                        {formatTimeDisplay(scene.scheduledTime, timeFormat) || scene.scheduledTime}
                       </td>
                       <td className="py-3 px-3.5 align-top text-sm text-[#202720] max-w-xs whitespace-pre-line break-words">
                         {scene.description}
@@ -245,7 +246,7 @@ export function SceneManager({
                     </span>
                     <span className="inline-flex items-center gap-1 text-sm font-bold text-[#202720]">
                       <Clock className="w-4 h-4" aria-hidden="true" />
-                      {formatTime12h(scene.scheduledTime) || scene.scheduledTime}
+                      {formatTimeDisplay(scene.scheduledTime, timeFormat) || scene.scheduledTime}
                     </span>
                   </div>
 

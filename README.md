@@ -39,14 +39,19 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 ## 5. Main Features
 
 - **VTUMATE-Inspired Editorial Neo-Brutalist Design**: High-contrast warm paper aesthetic (`#f6f3e9` canvas, `#fffdf5` cards, `#202720` 2px/3px borders, sharp corners with hard offset shadows, `#f9db65` gold primary CTAs, `#c6eadb` mint share actions, `#fff1bf` callout highlights, `Space Grotesk` display headings, `DM Sans` body typography, `>=44px` touch targets, and `prefers-reduced-motion` support).
-- **Production Details Editor (`ShootDetailsForm`) & On-Demand Demo (`Dashboard`)**: Captures required production name, shoot date, general call time, main shooting location, complete main address, and optional production contact name/phone with live `formatDateDisplay` and `formatTime12h` previews. Starts cleanly empty on load (`createEmptyDraft()`), with an explicit **Load Demo Shoot** button (`ConfirmDialog`-guarded when edits exist) to test the full workflow immediately.
+- **Production Details Editor (`ShootDetailsForm`) & On-Demand Demo (`Dashboard`)**: Captures required production name, shoot date, general call time, main shooting location, complete main address, and optional production contact name/phone with live `formatDateDisplay` and `formatTimeDisplay` previews. Includes a collapsible **`+ Logistics, Safety & Issuer Info`** panel (`issuerName`, `issuerRole`, `shootDay`, `parkingInfo`, `hospitalInfo`, `productionNotes`). Starts cleanly empty on load (`createEmptyDraft()`), with an explicit **Load Demo Shoot** button (`ConfirmDialog`-guarded when edits exist) to test the full workflow immediately.
+- **Slide-Out Workspace Drawer (`WorkspaceDrawer`)**: Accessible via the header **Workspace** button:
+  - **Saved Shoots (`Upcoming Shoots` & `Previous Sheets`)**: Automatically partitions saved shoots (`setsync_history_v1`, up to 20 entries) against `getTodayLocalIsoDate()` into **Upcoming Shoots** and **Previous Sheets**, supporting `Save Current Shoot to History`, `Open`, `Preview`, `Duplicate`, and `Delete`.
+  - **Studio Preferences (`setsync_prefs_v1`)**: Stores default `Prepared By (Name)`, `Role`, and preferred `12h / 24h` time display format across sessions.
+  - **JSON Backup & Quick Tools**: Supports `Export .json` (`exportDraftJson`) and `Import .json` (`importDraftFromJson`) for cross-device portable backups alongside quick actions.
+- **Global `12h / 24h` Time Display Toggle**: Available in both the editor `Header` (persisted in Studio Preferences) and the `CallSheetPreview` / `SharedCallSheet` action bar so coordinators and crew can switch between 12-hour AM/PM and 24-hour `HH:mm` formats without altering underlying stored 24-hour times.
 - **Chronological Scene Schedule (`SceneManager` & `SceneForm`)**: Supports adding, editing, and deleting scenes with duplicate scene-number detection (case- and whitespace-insensitive via `normalizeSceneNumber`) and a **Use Main Shooting Location** toggle that automatically disables separate location inputs and resolves to the main shoot location/address, or requires explicit off-site location and address details when unchecked.
 - **AI Paper/Photo & Plain-Text Schedule Importer (`SceneImportDialog` & `api/extract-schedule.js`)**:
   - **Photo / Paper Sheet (AI)**: Upload or capture a photo of a paper call sheet/schedule; an HTML5 canvas helper resizes/compresses it client-side (`maxDimension = 1280`, minimum `32px`, JPEG `0.82`) and posts to the server-side `/api/extract-schedule` endpoint using Groq's multimodal vision model (`qwen/qwen3.8-27b`, with automatic fallback across `meta-llama/llama-4-scout-17b-16e-instruct`, `meta-llama/llama-4-maverick-17b-128e-instruct`, and dynamic `GET /v1/models` discovery on `400`/`403`/`404`/`429`).
   - **Paste Text**: Keeps the deterministic, offline, rule-based (non-AI) parser (`parsePlainTextScenes`) supporting formats like `Scene 01 - Hero introduction - 08:00 AM`, `01 | Hero meets villain | 9:30 AM`, and `Scene 3: Chase sequence (14:00)`, alongside an optional **Smart AI Parse** button powered by `openai/gpt-oss-120b` (with automatic fallback across `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `allam-2-7b`, and dynamic `/v1/models` discovery on `400`/`403`/`404`/`429`).
   - **Unified Review Screen**: Normalizes extracted Production Details, Scenes (with Valid / Duplicate / Invalid status checks), and Cast entries via `normalizeAiScheduleExtraction()` so coordinators review and select only verified items before applying them to the shoot.
 - **Independent Cast & Talent Scheduling (`CastManager` & `CastForm`)**: Tracks actor name, character name, individual reporting time, and optional multi-select scene assignments. Cast members sort independently by `callTime`, and deleting a scene automatically prunes its ID from every cast member's `sceneIds`.
-- **Printable Call Sheet Document (`CallSheetPreview`)**: Renders Sections A–E (Production Header, Daily Shooting Schedule, Cast Reporting Schedule, Location Information with deduplicated off-site locations, and Important Schedule Information callout) in responsive desktop tables and mobile stacked cards.
+- **Printable Call Sheet Document & 1-Click PDF Export (`CallSheetPreview` & `pdfExport.js`)**: Renders Sections A–E (Production Header with `shootDay` pill & `Issued by` attribution, **Production & Safety Notices**, Daily Shooting Schedule with auto-derived **Required Cast** column on desktop/print and mobile cards, Cast Reporting Schedule, Location & Logistics Information with deduplicated off-site locations plus **Parking / Base Camp** & **Nearest Hospital / Emergency** cards, and Important Schedule Information callout) in responsive desktop tables and mobile stacked cards. Includes both a direct 1-click **Download PDF** action (`src/utils/pdfExport.js` powered by `jsPDF` + `jspdf-autotable`) and a browser **Print** button (`window.print()`) across Editor Preview and Read-Only `#/share/...` views.
 - **In-a-Hurry Urgent On-Set Briefing & Quick Lookup (`CallSheetPreview`)**: Speeds up on-set lookup in both Coordinator Preview and Read-Only `SharedCallSheet` views without altering printed output:
   - **Production Header Urgent Badges**: Surfaces the **First Scene** roll time (`First Scene: <time> (Sc. <num>)`) alongside an off-site unit pill (`All at main venue` vs `<N> off-site unit(s)`).
   - **One-Tap Copy Address Buttons**: `.no-print` `>=44px` **Copy Address** controls (Clipboard API with textarea `document.execCommand('copy')` fallback and `"Copied!"` confirmation) on main and off-site venue cards.
@@ -74,6 +79,7 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 | Build Tool & Dev Server | Vite (`@vitejs/plugin-react`) | `^8.4.3` / `^6.3.1` |
 | Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | `^4.3.5` + custom Neo-Brutalist tokens in `src/index.css` |
 | Icons | `lucide-react` | `^1.91.0` |
+| PDF Generation | `jspdf` & `jspdf-autotable` | `^4.2.1` / `^5.0.9` (client-side A4 vector call sheet PDF) |
 | Fonts | Google Fonts | `Space Grotesk` (500, 700) & `DM Sans` (400, 500, 700) |
 | Unit Testing | Vitest, `jsdom`, `@testing-library/react`, `@testing-library/jest-dom` | `^5.1.2` / `^31.3.0` / `^16.3.3` / `^8.0.0` |
 | Persistence & Routing | Browser `localStorage` & Hash Routing | Client-side only (`#/share/...`) |
@@ -111,19 +117,21 @@ d:\film assn\
     │   ├── SceneImportDialog.jsx       # Native <dialog> Photo/Paper AI (qwen/qwen3.8-27b + fallbacks), Smart AI Text (openai/gpt-oss-120b + fallbacks) & offline rule-based importer with unified review screen
     │   ├── SceneManager.jsx            # Chronological scene schedule table & mobile cards
     │   ├── ShareDialog.jsx             # Native <dialog> static share URL builder, copy/share, warnings
-    │   └── ShootDetailsForm.jsx        # Production Details form with live date/time previews
+    │   ├── ShootDetailsForm.jsx        # Production Details form + collapsible Logistics, Safety & Issuer Info
+    │   └── WorkspaceDrawer.jsx         # Slide-out Workspace Drawer (Upcoming/Previous history, Studio Prefs, JSON Backup)
     ├── pages/
     │   ├── Dashboard.jsx               # Editor workspace state, persistence, validation, Load Demo Shoot & preview orchestration
     │   └── SharedCallSheet.jsx         # Isolated read-only public viewer (zero localStorage access)
     └── utils/
         ├── callSheetGenerator.js       # Canonical signature, staleness check, snapshot builder
+        ├── pdfExport.js                # Client-side A4 vector PDF export via jsPDF + jspdf-autotable
         ├── sceneImportParser.js        # Deterministic parsePlainTextScenes & normalizeAiScheduleExtraction helpers
         ├── shareUtils.js               # UTF-8 Base64URL encode/decode, buildShareUrl, strict token validation
         ├── storage.js                  # Safe localStorage load/save/normalize/clear utilities
-        ├── timeUtils.js                # Timezone-safe YYYY-MM-DD formatting, 12h/24h conversion, sorters
+        ├── timeUtils.js                # Timezone-safe YYYY-MM-DD formatting, 12h/24h formatTimeDisplay, getTodayLocalIsoDate, sorters
         ├── validation.js               # Shoot, scene, cast, and generation gate validators
         └── __tests__/
-            └── setsync.test.js         # Vitest unit test suite (28 tests)
+            └── setsync.test.js         # Vitest unit test suite (35 tests)
 ```
 
 ---
@@ -189,11 +197,14 @@ npm run preview
 All editor persistence is handled safely inside `src/utils/storage.js`:
 
 - **Storage Keys**:
-  - `setsync_draft_v1` (`DRAFT_STORAGE_KEY`): Stores the current working draft (`{ schemaVersion: 1, shoot, scenes, cast }`) automatically on every edit via `saveDraft()`.
+  - `setsync_draft_v1` (`DRAFT_STORAGE_KEY`): Stores the current working draft (`{ schemaVersion: 1, shoot, scenes, cast }`, including optional `issuerName`, `issuerRole`, `shootDay`, `parkingInfo`, `hospitalInfo`, `productionNotes`) automatically on every edit via `saveDraft()`.
   - `setsync_snapshot_v1` (`SNAPSHOT_STORAGE_KEY`): Stores the most recently generated call sheet snapshot via `saveSnapshot()`.
-- **Normalization & Dangling-ID Cleanup (`normalizeDraft`)**: Sanitizes partial or unknown JSON structures into a valid `schemaVersion: 1` draft, guarantees unique scene and cast IDs (`generateStableId` using `crypto.randomUUID()` with fallback), normalizes boolean `useMainLocation`, and prunes any cast `sceneIds` referencing removed scenes.
+  - `setsync_prefs_v1` (`PREFS_STORAGE_KEY`): Stores Studio Preferences (`{ issuerName, issuerRole, timeFormat }`) via `loadPreferences()` / `savePreferences()`.
+  - `setsync_history_v1` (`HISTORY_STORAGE_KEY`): Stores up to `MAX_HISTORY_ENTRIES = 20` saved shoot entries (`{ id, updatedAt, draft, snapshot }`) via `loadShootHistory()`, `upsertShootHistoryEntry()`, `duplicateShootHistoryEntry()`, and `deleteShootHistoryEntry()`.
+- **Portable JSON Backup (`exportDraftJson` / `importDraftFromJson`)**: Exports the active draft as formatted `schemaVersion: 1` JSON and validates imported `.json` backup files strictly through `normalizeDraft()` before loading into the editor.
+- **Normalization & Dangling-ID Cleanup (`normalizeDraft` / `normalizeSnapshot`)**: Sanitizes partial or unknown JSON structures into a valid `schemaVersion: 1` draft or snapshot, guarantees unique scene and cast IDs (`generateStableId` using `crypto.randomUUID()` with fallback), normalizes boolean `useMainLocation`, and prunes any cast `sceneIds` referencing removed scenes.
 - **Error Recovery (`loadDraft` / `loadSnapshot`)**: All `localStorage` reads and writes are wrapped in `try/catch`. If `localStorage` is disabled/unavailable (`storageAvailable: false`) or contains corrupted JSON or an unsupported `schemaVersion` (`recoveredFromError: true`), SetSync recovers cleanly with an empty draft and displays a non-blocking banner in `Dashboard`.
-- **Full Reset**: Clicking **New Shoot / Clear** confirms via `ConfirmDialog` and calls `clearAllLocalData()`, removing both keys from `localStorage`.
+- **Full Reset**: Clicking **New Shoot / Clear** confirms via `ConfirmDialog` and calls `clearAllLocalData()`, removing active draft/snapshot keys (`setsync_draft_v1`, `setsync_snapshot_v1`) from `localStorage` while preserving saved history (`setsync_history_v1`) and Studio Preferences (`setsync_prefs_v1`).
 
 ---
 
@@ -203,11 +214,11 @@ Call sheet generation is orchestrated by `src/utils/validation.js` and `src/util
 
 1. **Generation Gate (`validateForGeneration`)**: Verifies that all required shoot details are valid, at least one scene exists (`scenes.length >= 1`), scene numbers are unique, off-site scenes specify both location and address, and no scene or cast form is left open mid-edit (`editingScene` / `editingCast`). Cast members are optional (`0` cast renders a clean empty-cast notice).
 2. **Snapshot Resolution (`buildCallSheetSnapshot`)**:
-   - Resolves each scene's `resolvedLocation` and `resolvedAddress` from `draft.shoot` when `useMainLocation` is `true`, or from the scene's own `location` and `address` when `false`.
+   - Resolves each scene's `resolvedLocation` and `resolvedAddress` from `draft.shoot` when `useMainLocation` is `true`, or from the scene's own `location` and `address` when `false`, and enriches each scene with chronologically ordered `requiredCast` (`[{ id, actorName, characterName, callTime }]`).
    - Sorts `scenes` chronologically by `scheduledTime` and `cast` independently by `callTime` (preserving insertion order on ties).
    - Resolves each cast member's `assignedScenes` ordered along the sorted shooting schedule while dropping dangling scene IDs.
    - Deduplicates distinct off-site `location + address` pairs into `locations.additional` alongside the associated `sceneNumbers`.
-   - Stamps `schemaVersion: 1`, `generatedAt` (ISO timestamp), and `sourceSignature`.
+   - Stamps `schemaVersion: 1`, `generatedAt` (ISO timestamp), and `sourceSignature` (including optional logistics/issuer fields).
 3. **Staleness Detection (`computeDraftSignature` & `isSnapshotOutdated`)**: Produces a canonical JSON signature trimming string whitespace and sorting cast `sceneIds` so whitespace-only non-changes do not cause false staleness, while any real change triggers **Changes pending regeneration** and the Preview warning banner.
 
 ---
@@ -226,13 +237,15 @@ Public link creation and decoding live in `src/utils/shareUtils.js`, `src/compon
 
 ## 15. Printing Functionality
 
-Print styling is defined in `src/index.css` under `@media print`:
+SetSync supports both **direct 1-click PDF download** and **browser print**:
 
-- Configures `@page { margin: 12mm; }`.
-- Forces white page backgrounds (`#ffffff`) and high-contrast `#000000` text while removing screen box shadows from `.call-sheet-paper`.
-- Hides editor chrome, action toolbars, navigation pills, and mobile card layouts via `.no-print` / `.print-hidden` (`display: none !important`) in `src/index.css` alongside Tailwind's `print:hidden` utility in `CallSheetPreview.jsx`.
-- Forces desktop schedule tables visible during print via `.print-table` (`display: table !important`) in `src/index.css` and Tailwind's `print:table` utility in `CallSheetPreview.jsx`.
-- Prevents awkward mid-row or heading page breaks using `break-inside: avoid` / `page-break-inside: avoid` on `tr` and `.print-keep`, and `break-after: avoid` / `page-break-after: avoid` on headings (`h1`–`h4`).
+- **Direct 1-Click PDF Download (`src/utils/pdfExport.js`)**: Generates a structured A4 portrait vector PDF via `jsPDF` and `jspdf-autotable` (`buildCallSheetPdfFilename`, `generateCallSheetPdf`, `downloadCallSheetPdf`), preserving Sections A–E, `Required Cast`, `12h / 24h` time formatting, logistics/safety callouts, automatic page breaks, and `SetSync Call Sheet · Page X of Y` footers from both Editor Preview and Read-Only `#/share/...` links.
+- **Browser Print (`@media print` in `src/index.css`)**:
+  - Configures `@page { margin: 12mm; }`.
+  - Forces white page backgrounds (`#ffffff`) and high-contrast `#000000` text while removing screen box shadows from `.call-sheet-paper`.
+  - Hides editor chrome, action toolbars, navigation pills, and mobile card layouts via `.no-print` / `.print-hidden` (`display: none !important`) in `src/index.css` alongside Tailwind's `print:hidden` utility in `CallSheetPreview.jsx`.
+  - Forces desktop schedule tables visible during print via `.print-table` (`display: table !important`) in `src/index.css` and Tailwind's `print:table` utility in `CallSheetPreview.jsx`.
+  - Prevents awkward mid-row or heading page breaks using `break-inside: avoid` / `page-break-inside: avoid` on `tr` and `.print-keep`, and `break-after: avoid` / `page-break-after: avoid` on headings (`h1`–`h4`).
 
 ---
 
@@ -283,7 +296,7 @@ Or connect the Git repository directly in the Vercel dashboard — it detects `v
 - **Static URL snapshots**: Shared `#/share/...` links embed a point-in-time snapshot; editing the shoot afterward does not update previously sent links—you must regenerate and share a new URL.
 - **No server sync, auth, or revocation**: There is no cloud backend, multi-user real-time collaboration, or link revocation. Anyone holding a share link can view its embedded schedule, so confidential addresses, phone numbers, or sensitive notes should not be shared publicly.
 - **URL length limits**: Very large productions can exceed messaging app URL limits (`> 4,000` characters triggers a warning) or the `16,000`-character hard cap; use **Print / Save as PDF** in those cases.
-- **Browser-local persistence**: Drafts and snapshots live in the current browser's `localStorage` (`setsync_draft_v1`, `setsync_snapshot_v1`) and do not sync across devices. Clearing site data removes local drafts.
+- **Browser-local persistence & history (no cloud sync)**: Drafts, snapshots, Studio Preferences (`setsync_prefs_v1`), and saved shoot history (`setsync_history_v1`, capped at `20` entries) live strictly in the current browser's `localStorage` and do not sync across browsers or devices automatically. Clearing site data removes stored shoots; use **Export .json** / **Import .json** in the **Workspace** drawer to transfer or back up drafts manually.
 - **Deterministic vs. AI Schedule Extraction**: The offline **Parse Lines** importer uses deterministic rule-based pattern matching (no API key required). Optional **Photo / Paper Sheet (AI)** and **Smart AI Parse** features require a server-side `GROQ_API_KEY` and internet access from the serverless `/api/extract-schedule` endpoint; extracted items must always be reviewed in the Review screen before applying.
 
 ---
@@ -291,8 +304,7 @@ Or connect the Git repository directly in the Vercel dashboard — it detects `v
 ## 19. Future Improvements
 
 - Add crew/department call times (camera, sound, lighting, grip, HMUA) and equipment/prop checklists.
-- Add weather, sunrise/sunset, parking, and nearest hospital emergency callout fields.
-- Support optional JSON export/import backup files for moving drafts between browsers/devices without a backend.
+- Add live weather & sunrise/sunset callouts.
 - Add optional LZ compression for shorter `#/share/...` URLs on multi-scene productions.
 - Add multi-day shoot packet management and CSV/PDF direct export helpers.
 
@@ -313,7 +325,8 @@ SetSync is designed as a client-side, zero-backend application with strict input
 - **Untrusted `#/share/<token>` Token Validation (`src/utils/shareUtils.js`)**:
   - Enforces `URL_HARD_MAX_LENGTH` (`16000` characters) on both outgoing (`buildShareUrl`) and incoming (`parseAndValidateShareToken`) tokens before Base64URL/JSON decoding, with a soft warning above `URL_SOFT_WARN_LENGTH` (`4000`).
   - Validates strict unpadded Base64URL syntax (`BASE64URL_RE`: `/^[A-Za-z0-9_-]+$/`) and decodes UTF-8 fatally (`new TextDecoder('utf-8', { fatal: true })`), rejecting malformed, truncated, or corrupted payloads.
-  - Enforces `schemaVersion === 1`, strips unsafe control characters (`sanitizeText`), and reconstructs allowlisted plain objects (without spreading untrusted parsed keys) to prevent `__proto__`, `constructor`, and `prototype` pollution.
+  - Enforces `schemaVersion === 1`, strips unsafe control characters (`sanitizeText`) across both required shoot fields and optional `issuerName`, `issuerRole`, `shootDay`, `parkingInfo`, `hospitalInfo`, `productionNotes`, and `requiredCast` fields, and reconstructs allowlisted plain objects (without spreading untrusted parsed keys) to prevent `__proto__`, `constructor`, and `prototype` pollution.
+  - Displays a clear notice on `Issued by` attribution noting that issuer details are self-reported by the link creator.
   - Deduplicates repeated `scene.id` and `member.id` values to prevent duplicate React key collisions, and derives `locations.additional` strictly from validated `scenes` so crafted payloads cannot inject divergent location entries.
 - **Storage Isolation & Resilience (`src/pages/SharedCallSheet.jsx`, `src/utils/storage.js`)**:
   - `SharedCallSheet` never reads or writes `localStorage` and forces `isPublic={true}` and `isOutdated={false}` on `CallSheetPreview`, hiding all add, edit, delete, share, and regenerate controls.

@@ -18,24 +18,40 @@ import { SceneImportDialog } from '../components/SceneImportDialog';
 import { SceneManager } from '../components/SceneManager';
 import { ShareDialog } from '../components/ShareDialog';
 import { ShootDetailsForm } from '../components/ShootDetailsForm';
+import { WorkspaceDrawer } from '../components/WorkspaceDrawer';
 import { buildCallSheetSnapshot, isSnapshotOutdated } from '../utils/callSheetGenerator';
 import {
   clearAllLocalData,
   createEmptyDraft,
+  deleteShootHistoryEntry,
+  duplicateShootHistoryEntry,
   generateStableId,
   loadDraft,
+  loadPreferences,
+  loadShootHistory,
   loadSnapshot,
   saveDraft,
+  savePreferences,
   saveSnapshot,
+  upsertShootHistoryEntry,
 } from '../utils/storage';
 import { normalizeSceneNumber, validateForGeneration } from '../utils/validation';
 
-function hasDraftContent(draft) {
+function hasDraftContent(draft, prefs = null) {
   if (!draft || typeof draft !== 'object') return false;
   const shoot = draft.shoot || {};
-  const hasShootText = Object.values(shoot).some(
-    (val) => typeof val === 'string' && val.trim().length > 0
-  );
+  const prefName = prefs?.issuerName?.trim() || '';
+  const prefRole = prefs?.issuerRole?.trim() || '';
+
+  const hasShootText = Object.entries(shoot).some(([key, val]) => {
+    if (typeof val !== 'string') return false;
+    const trimmed = val.trim();
+    if (!trimmed) return false;
+    if (key === 'issuerName' && prefName && trimmed === prefName) return false;
+    if (key === 'issuerRole' && prefRole && trimmed === prefRole) return false;
+    return true;
+  });
+
   return (
     hasShootText ||
     (Array.isArray(draft.scenes) && draft.scenes.length > 0) ||
@@ -120,6 +136,9 @@ function buildDemoDraft() {
  */
 export function Dashboard() {
   const [initialHydration] = useState(() => loadDraft());
+  const [prefs, setPrefs] = useState(() => loadPreferences());
+  const [historyEntries, setHistoryEntries] = useState(() => loadShootHistory());
+  const [activeHistoryId, setActiveHistoryId] = useState(null);
   const [draft, setDraft] = useState(() => initialHydration.draft);
   const [snapshot, setSnapshot] = useState(() => loadSnapshot());
   const [viewMode, setViewMode] = useState('editor');
@@ -127,6 +146,7 @@ export function Dashboard() {
   const [editingCastId, setEditingCastId] = useState(null);
   const [validationAttempted, setValidationAttempted] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
@@ -181,6 +201,8 @@ export function Dashboard() {
     }
   }, [validationAttempted, liveValidation.isValid]);
 
+  const draftHasContent = useMemo(() => hasDraftContent(draft, prefs), [draft, prefs]);
+
   const statusState = useMemo(() => {
     if (snapshot) {
       return isOutdated ? 'pending' : 'generated';
@@ -188,7 +210,7 @@ export function Dashboard() {
     if (
       initialHydration.storageAvailable &&
       !storageSaveError &&
-      hasDraftContent(draft)
+      draftHasContent
     ) {
       return 'saved';
     }
@@ -198,7 +220,7 @@ export function Dashboard() {
     isOutdated,
     initialHydration.storageAvailable,
     storageSaveError,
-    draft,
+    draftHasContent,
   ]);
 
   const handleChangeShootField = (field, value) => {
@@ -381,6 +403,17 @@ export function Dashboard() {
       setStorageSaveError('');
     }
     setSnapshot(nextSnapshot);
+    const histRes = upsertShootHistoryEntry({
+      id: activeHistoryId,
+      draft,
+      snapshot: nextSnapshot,
+    });
+    if (Array.isArray(histRes.entries)) {
+      setHistoryEntries(histRes.entries);
+    }
+    if (histRes.ok && histRes.entryId) {
+      setActiveHistoryId(histRes.entryId);
+    }
     setViewMode('preview');
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -391,6 +424,7 @@ export function Dashboard() {
     clearAllLocalData();
     setDraft(buildDemoDraft());
     setSnapshot(null);
+    setActiveHistoryId(null);
     setViewMode('editor');
     setEditingSceneId(null);
     setEditingCastId(null);
@@ -401,11 +435,89 @@ export function Dashboard() {
   };
 
   const handleRequestLoadDemo = () => {
-    if (!hasDraftContent(draft)) {
+    if (!draftHasContent) {
       applyDemoDraft();
       return;
     }
     setConfirmState({ type: 'load-demo' });
+  };
+
+  // Workspace Drawer handlers
+  const handleToggleTimeFormat = () => {
+    const nextPrefs = {
+      ...prefs,
+      timeFormat: prefs.timeFormat === '24h' ? '12h' : '24h',
+    };
+    savePreferences(nextPrefs);
+    setPrefs(nextPrefs);
+  };
+
+  const handleSavePreferences = (nextPrefs) => {
+    savePreferences(nextPrefs);
+    setPrefs(nextPrefs);
+  };
+
+  const handleSaveCurrentToHistory = () => {
+    const res = upsertShootHistoryEntry({
+      id: activeHistoryId,
+      draft,
+      snapshot,
+    });
+    if (Array.isArray(res.entries)) {
+      setHistoryEntries(res.entries);
+    }
+    if (res.ok && res.entryId) {
+      setActiveHistoryId(res.entryId);
+    }
+  };
+
+  const loadHistoryEntryIntoWorkspace = (entry, targetMode = 'editor') => {
+    if (!entry?.draft) return;
+    clearAllLocalData();
+    if (entry.snapshot) {
+      saveSnapshot(entry.snapshot);
+    }
+    setDraft(entry.draft);
+    setSnapshot(entry.snapshot || null);
+    setActiveHistoryId(entry.id);
+    setViewMode(targetMode === 'preview' && entry.snapshot ? 'preview' : 'editor');
+    setEditingSceneId(null);
+    setEditingCastId(null);
+    setValidationAttempted(false);
+    setStorageSaveError('');
+    setRecoveryNoticeDismissed(true);
+    setResetSignal((n) => n + 1);
+  };
+
+  const handleDuplicateHistoryEntry = (entryId) => {
+    const res = duplicateShootHistoryEntry(entryId);
+    if (Array.isArray(res.entries)) {
+      setHistoryEntries(res.entries);
+    }
+  };
+
+  const handleDeleteHistoryEntry = (entryId) => {
+    const res = deleteShootHistoryEntry(entryId);
+    if (Array.isArray(res.entries)) {
+      setHistoryEntries(res.entries);
+    }
+    if (activeHistoryId === entryId) {
+      setActiveHistoryId(null);
+    }
+  };
+
+  const handleImportBackupJson = (importedDraft) => {
+    clearAllLocalData();
+    setDraft(importedDraft);
+    setSnapshot(null);
+    setActiveHistoryId(null);
+    setViewMode('editor');
+    setEditingSceneId(null);
+    setEditingCastId(null);
+    setValidationAttempted(false);
+    setStorageSaveError('');
+    setRecoveryNoticeDismissed(true);
+    setResetSignal((n) => n + 1);
   };
 
   // Confirm Dialog actions
@@ -417,8 +529,16 @@ export function Dashboard() {
     } else if (confirmState.type === 'new-shoot') {
       clearAllLocalData();
       skipNextSaveRef.current = true;
-      setDraft(createEmptyDraft());
+      const freshDraft = createEmptyDraft();
+      if (prefs.issuerName?.trim()) {
+        freshDraft.shoot.issuerName = prefs.issuerName.trim();
+      }
+      if (prefs.issuerRole?.trim()) {
+        freshDraft.shoot.issuerRole = prefs.issuerRole.trim();
+      }
+      setDraft(freshDraft);
       setSnapshot(null);
+      setActiveHistoryId(null);
       setViewMode('editor');
       setEditingSceneId(null);
       setEditingCastId(null);
@@ -527,10 +647,14 @@ export function Dashboard() {
         statusState={statusState}
         hasSnapshot={Boolean(snapshot)}
         viewMode={showPreview ? 'preview' : 'editor'}
+        historyCount={historyEntries.length}
+        timeFormat={prefs.timeFormat}
         onChangeView={(mode) => {
           if (mode === 'preview' && !snapshot) return;
           setViewMode(mode);
         }}
+        onOpenWorkspace={() => setWorkspaceOpen(true)}
+        onToggleTimeFormat={handleToggleTimeFormat}
         onRequestNewShoot={() => setConfirmState({ type: 'new-shoot' })}
         onGenerateCallSheet={handleGenerateCallSheet}
       />
@@ -586,6 +710,8 @@ export function Dashboard() {
             snapshot={snapshot}
             isOutdated={isOutdated}
             isPublic={false}
+            timeFormat={prefs.timeFormat}
+            onToggleTimeFormat={handleToggleTimeFormat}
             onBackToEditor={() => setViewMode('editor')}
             onRegenerate={handleGenerateCallSheet}
             onOpenShare={() => setShareOpen(true)}
@@ -627,67 +753,71 @@ export function Dashboard() {
               </div>
 
               <div className="space-y-3 pt-1">
-                {/* Primary & Quick-Start Actions */}
+                {/* Primary Quick-Start Helpers */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={handleGenerateCallSheet}
-                    className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
+                    onClick={() => setImportOpen(true)}
+                    className="neo-btn neo-btn-gold px-3 sm:px-4 text-sm sm:text-[0.9375rem]"
                   >
-                    <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Generate Call Sheet</span>
+                    <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Upload Paper / AI Auto-Fill</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleRequestLoadDemo}
-                    className="neo-btn neo-btn-mint"
+                    className="neo-btn neo-btn-mint px-3 sm:px-4 text-sm sm:text-[0.9375rem]"
                   >
                     <PlayCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Load Demo Shoot</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setImportOpen(true)}
-                    className="neo-btn neo-btn-cream"
-                  >
-                    <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Upload Paper / AI Auto-Fill</span>
-                  </button>
                 </div>
 
                 {/* Section Quick-Jump Strip */}
-                <div className="flex flex-wrap items-center gap-2 pt-3 border-t-2 border-[#d5d9d0]">
-                  <span className="text-xs font-bold text-[#59645d] mr-1">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pt-3 border-t-2 border-[#d5d9d0]">
+                  <span className="text-xs font-bold text-[#59645d] mr-0.5 sm:mr-1">
                     Jump to:
                   </span>
 
                   <button
                     type="button"
                     onClick={() => jumpToSection('section-shoot-details')}
-                    className="neo-btn neo-btn-paper neo-btn-sm"
+                    className="neo-btn neo-btn-paper neo-btn-sm px-2.5 sm:px-3 text-xs sm:text-sm"
                   >
                     <Clapperboard className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Production Details</span>
+                    <span>
+                      <span className="sm:hidden">Details</span>{' '}
+                      <span className="hidden sm:inline">Production Details</span>
+                    </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => jumpToSection('section-scene-schedule')}
-                    className="neo-btn neo-btn-paper neo-btn-sm"
+                    className="neo-btn neo-btn-paper neo-btn-sm px-2.5 sm:px-3 text-xs sm:text-sm"
                   >
                     <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Scene Schedule ({draft.scenes.length})</span>
+                    <span>
+                      <span className="sm:hidden">Scenes ({draft.scenes.length})</span>{' '}
+                      <span className="hidden sm:inline">
+                        Scene Schedule ({draft.scenes.length})
+                      </span>
+                    </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => jumpToSection('section-cast-talent')}
-                    className="neo-btn neo-btn-paper neo-btn-sm"
+                    className="neo-btn neo-btn-paper neo-btn-sm px-2.5 sm:px-3 text-xs sm:text-sm"
                   >
                     <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Cast &amp; Talent ({draft.cast.length})</span>
+                    <span>
+                      <span className="sm:hidden">Cast ({draft.cast.length})</span>{' '}
+                      <span className="hidden sm:inline">
+                        Cast &amp; Talent ({draft.cast.length})
+                      </span>
+                    </span>
                   </button>
                 </div>
               </div>
@@ -716,10 +846,10 @@ export function Dashboard() {
             {/* Editor Sections */}
             <ShootDetailsForm
               shoot={draft.shoot}
+              timeFormat={prefs.timeFormat}
               forceShowErrors={validationAttempted}
               resetSignal={resetSignal}
               onChangeField={handleChangeShootField}
-              onOpenImport={() => setImportOpen(true)}
             />
 
             <SceneManager
@@ -728,6 +858,7 @@ export function Dashboard() {
               mainAddress={draft.shoot.mainAddress}
               editingSceneId={editingSceneId}
               scheduleErrors={liveValidation.scheduleErrors}
+              timeFormat={prefs.timeFormat}
               resetSignal={resetSignal}
               onAddScene={handleAddScene}
               onUpdateScene={handleUpdateScene}
@@ -742,6 +873,7 @@ export function Dashboard() {
               scenes={draft.scenes}
               editingCastId={editingCastId}
               scheduleErrors={liveValidation.scheduleErrors}
+              timeFormat={prefs.timeFormat}
               resetSignal={resetSignal}
               onAddCast={handleAddCast}
               onUpdateCast={handleUpdateCast}
@@ -791,6 +923,26 @@ export function Dashboard() {
         onApplyExtractedData={handleApplyExtractedData}
         onImportScenes={handleImportScenes}
         onClose={() => setImportOpen(false)}
+      />
+
+      <WorkspaceDrawer
+        open={workspaceOpen}
+        onClose={() => setWorkspaceOpen(false)}
+        historyEntries={historyEntries}
+        activeHistoryId={activeHistoryId}
+        hasDraftContent={draftHasContent}
+        draft={draft}
+        preferences={prefs}
+        onSaveCurrentToHistory={handleSaveCurrentToHistory}
+        onOpenHistoryEntry={(entry) => loadHistoryEntryIntoWorkspace(entry, 'editor')}
+        onPreviewHistoryEntry={(entry) => loadHistoryEntryIntoWorkspace(entry, 'preview')}
+        onDuplicateHistoryEntry={handleDuplicateHistoryEntry}
+        onDeleteHistoryEntry={handleDeleteHistoryEntry}
+        onSavePreferences={handleSavePreferences}
+        onImportBackupJson={handleImportBackupJson}
+        onOpenImportModal={() => setImportOpen(true)}
+        onLoadDemoShoot={handleRequestLoadDemo}
+        onRequestNewShoot={() => setConfirmState({ type: 'new-shoot' })}
       />
 
       <ShareDialog

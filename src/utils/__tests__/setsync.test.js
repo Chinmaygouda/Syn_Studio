@@ -1,8 +1,33 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { pdfSaveControl } = vi.hoisted(() => ({
+  pdfSaveControl: { intercept: false, spy: vi.fn() },
+}));
+
+vi.mock('jspdf', async (importOriginal) => {
+  const actual = await importOriginal();
+  const RealJsPDF = actual.jsPDF;
+  function WrappedJsPDF(...args) {
+    const instance = new RealJsPDF(...args);
+    const originalSave = instance.save.bind(instance);
+    instance.save = (...saveArgs) => {
+      if (pdfSaveControl.intercept) {
+        pdfSaveControl.spy(...saveArgs);
+        return instance;
+      }
+      return originalSave(...saveArgs);
+    };
+    return instance;
+  }
+  WrappedJsPDF.prototype = RealJsPDF.prototype;
+  return { ...actual, jsPDF: WrappedJsPDF };
+});
 import {
   compareTimesChronologically,
   formatDateDisplay,
   formatTime12h,
+  formatTimeDisplay,
+  getTodayLocalIsoDate,
   parseTimeStringTo24h,
   sortCastChronologically,
   sortScenesChronologically,
@@ -18,14 +43,25 @@ import {
 import {
   clearAllLocalData,
   createEmptyDraft,
+  deleteShootHistoryEntry,
   DRAFT_STORAGE_KEY,
+  duplicateShootHistoryEntry,
+  exportDraftJson,
   generateStableId,
+  HISTORY_STORAGE_KEY,
+  importDraftFromJson,
   loadDraft,
+  loadPreferences,
+  loadShootHistory,
   loadSnapshot,
+  MAX_HISTORY_ENTRIES,
   normalizeDraft,
+  PREFS_STORAGE_KEY,
   saveDraft,
+  savePreferences,
   saveSnapshot,
   SNAPSHOT_STORAGE_KEY,
+  upsertShootHistoryEntry,
 } from '../storage.js';
 import {
   buildCallSheetSnapshot,
@@ -34,10 +70,15 @@ import {
 } from '../callSheetGenerator.js';
 import {
   buildShareUrl,
+  buildShareUrlAsync,
+  COMPRESSED_V2_PREFIX,
+  COMPACT_V2_PREFIX,
   decodeUtf8Base64Url,
+  encodeBytesToBase64Url,
   encodeUtf8Base64Url,
   extractShareTokenFromHash,
   parseAndValidateShareToken,
+  parseAndValidateShareTokenAsync,
   SHARE_HASH_PREFIX,
   URL_HARD_MAX_LENGTH,
   URL_SOFT_WARN_LENGTH,
@@ -53,6 +94,11 @@ import handler, {
   GROQ_TEXT_MODEL,
   GROQ_TEXT_MODELS,
 } from '../../../api/extract-schedule.js';
+import {
+  buildCallSheetPdfFilename,
+  downloadCallSheetPdf,
+  generateCallSheetPdf,
+} from '../pdfExport.js';
 
 function createValidDraft() {
   return {
@@ -694,6 +740,77 @@ describe('shareUtils', () => {
       },
     ]);
   });
+
+  it('builds compact c2. and deflate-compressed z2. URLs that are dramatically shorter while keeping legacy v1 decoding compatible', async () => {
+    const draft = createValidDraft();
+    draft.scenes.push(
+      {
+        id: 'scene_3',
+        sceneNumber: '03',
+        description: 'Platform confrontation scene',
+        scheduledTime: '11:30',
+        useMainLocation: true,
+        location: '',
+        address: '',
+      },
+      {
+        id: 'scene_4',
+        sceneNumber: '04',
+        description: 'Final conversation at exit gate',
+        scheduledTime: '15:00',
+        useMainLocation: true,
+        location: '',
+        address: '',
+      }
+    );
+    const snapshot = buildCallSheetSnapshot(draft);
+
+    // Compare against legacy v1 uncompressed JSON size
+    const legacyV1Url = `https://setsync.app/${SHARE_HASH_PREFIX}${encodeUtf8Base64Url(
+      JSON.stringify({ ...snapshot, sourceSignature: undefined })
+    )}`;
+
+    const syncRes = buildShareUrl(snapshot, 'https://setsync.app/');
+    expect(syncRes.ok).toBe(true);
+    expect(syncRes.url).toContain(`${SHARE_HASH_PREFIX}${COMPACT_V2_PREFIX}`);
+    expect(syncRes.urlLength).toBeLessThan(legacyV1Url.length);
+
+    const asyncRes = await buildShareUrlAsync(snapshot, 'https://setsync.app/');
+    expect(asyncRes.ok).toBe(true);
+    expect(asyncRes.urlLength).toBeLessThanOrEqual(syncRes.urlLength);
+
+    if (typeof CompressionStream === 'function') {
+      expect(asyncRes.url).toContain(`${SHARE_HASH_PREFIX}${COMPRESSED_V2_PREFIX}`);
+    }
+
+    const asyncToken = extractShareTokenFromHash(asyncRes.url.slice(asyncRes.url.indexOf('#')));
+    const asyncParsed = await parseAndValidateShareTokenAsync(asyncToken);
+    expect(asyncParsed.ok).toBe(true);
+    expect(asyncParsed.snapshot.shoot.productionName).toBe('Project Alpha');
+    expect(asyncParsed.snapshot.scenes.map((s) => s.sceneNumber)).toEqual(
+      snapshot.scenes.map((s) => s.sceneNumber)
+    );
+    expect(asyncParsed.snapshot.scenes.map((s) => s.sceneNumber)).toEqual([
+      '01',
+      '03',
+      '02',
+      '04',
+    ]);
+    expect(asyncParsed.snapshot.cast[0].assignedScenes.map((s) => s.sceneNumber)).toEqual(['01', '02']);
+    expect(asyncParsed.snapshot.locations.additional).toEqual([
+      { location: 'Pier 9 Warehouse', address: '42 Harbor Road', sceneNumbers: ['02'] },
+    ]);
+
+    // Legacy v1 payload remains supported via both sync & async parsers
+    const legacyToken = extractShareTokenFromHash(legacyV1Url.slice(legacyV1Url.indexOf('#')));
+    expect(parseAndValidateShareToken(legacyToken).ok).toBe(true);
+    expect((await parseAndValidateShareTokenAsync(legacyToken)).ok).toBe(true);
+
+    // Corrupted compressed tokens fail gracefully
+    const badCompressed = `${COMPRESSED_V2_PREFIX}${encodeBytesToBase64Url(new Uint8Array([1, 2, 3, 4]))}`;
+    expect((await parseAndValidateShareTokenAsync(badCompressed)).ok).toBe(false);
+    expect(parseAndValidateShareToken(`${COMPACT_V2_PREFIX}invalid_json`).ok).toBe(false);
+  });
 });
 
 describe('sceneImportParser', () => {
@@ -1167,6 +1284,244 @@ describe('extractScheduleFromPayload (server endpoint)', () => {
     expect(errRes.status).toBe(500);
     expect(errRes.data.ok).toBe(false);
     expect(errRes.data.error).not.toContain(secretKey);
+  });
+});
+
+describe('workspace, preferences, history, requiredCast & time format upgrades', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('formats 12h and 24h time display and returns local YYYY-MM-DD today string', () => {
+    expect(formatTimeDisplay('14:30', '12h')).toBe('02:30 PM');
+    expect(formatTimeDisplay('14:30', '24h')).toBe('14:30');
+    expect(formatTimeDisplay('00:05', '24h')).toBe('00:05');
+    expect(formatTimeDisplay('invalid', '24h')).toBe('');
+
+    const today = getTodayLocalIsoDate();
+    expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const now = new Date();
+    const expected = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    expect(today).toBe(expected);
+  });
+
+  it('persists studio preferences with safe defaults and sanitization', () => {
+    expect(PREFS_STORAGE_KEY).toBe('setsync_prefs_v1');
+    expect(loadPreferences()).toEqual({
+      issuerName: '',
+      issuerRole: '',
+      timeFormat: '12h',
+    });
+
+    const saveRes = savePreferences({
+      issuerName: 'Rahul Sharma',
+      issuerRole: '1st Assistant Director',
+      timeFormat: '24h',
+    });
+    expect(saveRes.ok).toBe(true);
+    expect(loadPreferences()).toEqual({
+      issuerName: 'Rahul Sharma',
+      issuerRole: '1st Assistant Director',
+      timeFormat: '24h',
+    });
+
+    // Invalid timeFormat falls back to 12h
+    localStorage.setItem(
+      PREFS_STORAGE_KEY,
+      JSON.stringify({ issuerName: 'Alex', issuerRole: 123, timeFormat: 'invalid' })
+    );
+    expect(loadPreferences()).toEqual({
+      issuerName: 'Alex',
+      issuerRole: '123',
+      timeFormat: '12h',
+    });
+  });
+
+  it('supports shoot history upsert, upcoming/previous partitioning, duplicate with remapped IDs, and delete', () => {
+    expect(HISTORY_STORAGE_KEY).toBe('setsync_history_v1');
+    expect(MAX_HISTORY_ENTRIES).toBe(20);
+
+    const today = getTodayLocalIsoDate();
+    const upcomingDraft = createValidDraft();
+    upcomingDraft.shoot.productionName = 'Upcoming Shoot';
+    upcomingDraft.shoot.shootDate = '2099-12-20';
+    const upcomingSnap = buildCallSheetSnapshot(upcomingDraft);
+
+    const pastDraft = createValidDraft();
+    pastDraft.shoot.productionName = 'Past Shoot';
+    pastDraft.shoot.shootDate = '2020-01-15';
+
+    const up1 = upsertShootHistoryEntry({
+      draft: upcomingDraft,
+      snapshot: upcomingSnap,
+    });
+    expect(up1.ok).toBe(true);
+    expect(up1.entries).toHaveLength(1);
+
+    const up2 = upsertShootHistoryEntry({
+      id: 'past_1',
+      draft: pastDraft,
+      snapshot: null,
+    });
+    expect(up2.ok).toBe(true);
+    expect(up2.entries).toHaveLength(2);
+
+    // Updating existing entry replaces without duplicating
+    upcomingDraft.shoot.shootDay = 'Day 2 of 5';
+    const up1Again = upsertShootHistoryEntry({
+      id: up1.entryId,
+      draft: upcomingDraft,
+      snapshot: buildCallSheetSnapshot(upcomingDraft),
+    });
+    expect(up1Again.entries).toHaveLength(2);
+    expect(up1Again.entries[0].draft.shoot.shootDay).toBe('Day 2 of 5');
+
+    // Partitioning into Upcoming vs Previous using getTodayLocalIsoDate()
+    const loaded = loadShootHistory();
+    const upcoming = loaded.filter((e) => !e.draft.shoot.shootDate || e.draft.shoot.shootDate >= today);
+    const previous = loaded.filter((e) => Boolean(e.draft.shoot.shootDate) && e.draft.shoot.shootDate < today);
+    expect(upcoming.map((e) => e.draft.shoot.productionName)).toEqual(['Upcoming Shoot']);
+    expect(previous.map((e) => e.draft.shoot.productionName)).toEqual(['Past Shoot']);
+
+    // Duplicate generates fresh IDs, "(Copy)" suffix, remapped cast sceneIds, and null snapshot
+    const dupRes = duplicateShootHistoryEntry(up1.entryId);
+    expect(dupRes.ok).toBe(true);
+    expect(dupRes.duplicated.id).not.toBe(up1.entryId);
+    expect(dupRes.duplicated.snapshot).toBeNull();
+    expect(dupRes.duplicated.draft.shoot.productionName).toBe('Upcoming Shoot (Copy)');
+    expect(dupRes.duplicated.draft.scenes[0].id).not.toBe(upcomingDraft.scenes[0].id);
+    expect(dupRes.duplicated.draft.cast[0].sceneIds[0]).toBe(
+      dupRes.duplicated.draft.scenes[0].id
+    );
+
+    // Delete entry
+    const delRes = deleteShootHistoryEntry('past_1');
+    expect(delRes.ok).toBe(true);
+    expect(delRes.entries.some((e) => e.id === 'past_1')).toBe(false);
+  });
+
+  it('exports pretty JSON backup and imports valid backups while rejecting malformed JSON', () => {
+    const draft = createValidDraft();
+    draft.shoot.issuerName = 'Meera Nair';
+    draft.shoot.parkingInfo = 'Gate B Lot';
+    const jsonText = exportDraftJson(draft);
+    const parsedExport = JSON.parse(jsonText);
+    expect(parsedExport.schemaVersion).toBe(1);
+    expect(parsedExport.exportedAt).toBeTruthy();
+
+    const importOk = importDraftFromJson(jsonText);
+    expect(importOk.ok).toBe(true);
+    expect(importOk.draft.shoot.issuerName).toBe('Meera Nair');
+    expect(importOk.draft.shoot.parkingInfo).toBe('Gate B Lot');
+
+    expect(importDraftFromJson('').ok).toBe(false);
+    expect(importDraftFromJson('{broken').ok).toBe(false);
+    expect(importDraftFromJson(JSON.stringify({ schemaVersion: 2, shoot: {} })).ok).toBe(false);
+  });
+
+  it('derives requiredCast chronologically per scene and preserves optional logistics/issuer fields in snapshots & share links', () => {
+    const draft = createValidDraft();
+    draft.shoot.issuerName = 'Karan Johar';
+    draft.shoot.issuerRole = '1st AD';
+    draft.shoot.shootDay = 'Day 1 of 3';
+    draft.shoot.parkingInfo = 'Crew parking behind Gate 2';
+    draft.shoot.hospitalInfo = 'Manipal Hospital (1.2 km)';
+    draft.shoot.productionNotes = 'Closed set after 13:00';
+
+    const snapshot = buildCallSheetSnapshot(draft);
+    // Scene 01 (08:00) has Asha Mehta (call 06:30); Scene 02 (14:30) has Asha (06:30) then Vikram (12:00)
+    expect(snapshot.scenes[0].sceneNumber).toBe('01');
+    expect(snapshot.scenes[0].requiredCast).toEqual([
+      { id: 'cast_1', actorName: 'Asha Mehta', characterName: 'Protagonist', callTime: '06:30' },
+    ]);
+    expect(snapshot.scenes[1].sceneNumber).toBe('02');
+    expect(snapshot.scenes[1].requiredCast).toEqual([
+      { id: 'cast_1', actorName: 'Asha Mehta', characterName: 'Protagonist', callTime: '06:30' },
+      { id: 'cast_2', actorName: 'Vikram Rao', characterName: 'Antagonist', callTime: '12:00' },
+    ]);
+
+    // Changing any optional logistics/issuer field marks snapshot outdated
+    const edited = createValidDraft();
+    edited.shoot = { ...draft.shoot, hospitalInfo: 'Apollo Clinic (0.8 km)' };
+    expect(isSnapshotOutdated(edited, snapshot)).toBe(true);
+
+    // Roundtrip through buildShareUrl -> parseAndValidateShareToken
+    const shareRes = buildShareUrl(snapshot, 'https://setsync.app/');
+    expect(shareRes.ok).toBe(true);
+    const token = extractShareTokenFromHash(shareRes.url.slice(shareRes.url.indexOf('#')));
+    const validated = parseAndValidateShareToken(token);
+    expect(validated.ok).toBe(true);
+    expect(validated.snapshot.shoot).toMatchObject({
+      issuerName: 'Karan Johar',
+      issuerRole: '1st AD',
+      shootDay: 'Day 1 of 3',
+      parkingInfo: 'Crew parking behind Gate 2',
+      hospitalInfo: 'Manipal Hospital (1.2 km)',
+      productionNotes: 'Closed set after 13:00',
+    });
+    expect(validated.snapshot.scenes[1].requiredCast).toHaveLength(2);
+  });
+});
+
+describe('pdfExport', () => {
+  it('builds sanitized PDF filenames with fallback defaults', () => {
+    const snapshot = buildCallSheetSnapshot(createValidDraft());
+    expect(buildCallSheetPdfFilename(snapshot)).toBe('project_alpha_call_sheet_2026-12-20.pdf');
+
+    expect(
+      buildCallSheetPdfFilename({
+        shoot: { productionName: 'Café / Night Shoot #2!', shootDate: '2026-11-05' },
+      })
+    ).toBe('caf_night_shoot_2_call_sheet_2026-11-05.pdf');
+
+    expect(buildCallSheetPdfFilename({ shoot: { productionName: 'Only Title' } })).toBe(
+      'only_title_call_sheet.pdf'
+    );
+    expect(buildCallSheetPdfFilename({ shoot: {} })).toBe('setsync_call_sheet.pdf');
+    expect(buildCallSheetPdfFilename(null)).toBe('setsync_call_sheet.pdf');
+  });
+
+  it('generates valid vector %PDF- output across full, 0-cast, and 24h modes and triggers download', () => {
+    const draft = createValidDraft();
+    draft.shoot.issuerName = 'Rahul Sharma';
+    draft.shoot.issuerRole = '1st AD';
+    draft.shoot.shootDay = 'Day 1 of 4';
+    draft.shoot.parkingInfo = 'Gate B Base Camp';
+    draft.shoot.hospitalInfo = 'Manipal Hospital (1.2 km)';
+    draft.shoot.productionNotes = 'Closed set after 13:00';
+    const fullSnapshot = buildCallSheetSnapshot(draft);
+
+    const { doc, filename } = generateCallSheetPdf(fullSnapshot, { timeFormat: '12h' });
+    expect(filename).toBe('project_alpha_call_sheet_2026-12-20.pdf');
+    const bytes = new Uint8Array(doc.output('arraybuffer'));
+    const header = String.fromCharCode(...bytes.slice(0, 5));
+    expect(header).toBe('%PDF-');
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+
+    // 0-cast and 24h mode
+    const noCastDraft = { ...createValidDraft(), cast: [] };
+    const noCastSnapshot = buildCallSheetSnapshot(noCastDraft);
+    const res24h = generateCallSheetPdf(noCastSnapshot, { timeFormat: '24h' });
+    const bytes24h = new Uint8Array(res24h.doc.output('arraybuffer'));
+    expect(String.fromCharCode(...bytes24h.slice(0, 5))).toBe('%PDF-');
+
+    // downloadCallSheetPdf delegates to doc.save(filename) without writing a stray file in Node/jsdom
+    pdfSaveControl.spy.mockClear();
+    pdfSaveControl.intercept = true;
+    try {
+      const dlResult = downloadCallSheetPdf(fullSnapshot, { timeFormat: '24h' });
+      expect(pdfSaveControl.spy).toHaveBeenCalledTimes(1);
+      expect(pdfSaveControl.spy).toHaveBeenCalledWith(
+        'project_alpha_call_sheet_2026-12-20.pdf'
+      );
+      expect(dlResult).toEqual({
+        ok: true,
+        filename: 'project_alpha_call_sheet_2026-12-20.pdf',
+      });
+    } finally {
+      pdfSaveControl.intercept = false;
+    }
   });
 });
 

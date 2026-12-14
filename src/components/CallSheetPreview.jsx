@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
+  Car,
   Check,
   Clapperboard,
   Clock,
   Compass,
   Copy,
+  Download,
   Eye,
   Film,
+  Hospital,
   Info,
   MapPin,
   Phone,
@@ -16,17 +19,21 @@ import {
   RefreshCw,
   RotateCcw,
   Share2,
+  ShieldAlert,
   TriangleAlert,
   User,
+  UserCheck,
   Users,
   Zap,
 } from 'lucide-react';
 import {
   formatDateDisplay,
   formatTime12h,
+  formatTimeDisplay,
   sortCastChronologically,
   sortScenesChronologically,
 } from '../utils/timeUtils.js';
+import { downloadCallSheetPdf } from '../utils/pdfExport.js';
 
 function formatGeneratedTimestamp(isoStr) {
   if (typeof isoStr !== 'string' || !isoStr.trim()) return '';
@@ -89,6 +96,8 @@ export function CallSheetPreview({
   snapshot,
   isOutdated = false,
   isPublic = false,
+  timeFormat,
+  onToggleTimeFormat,
   onBackToEditor,
   onRegenerate,
   onOpenShare,
@@ -96,16 +105,49 @@ export function CallSheetPreview({
 }) {
   const [selectedActorKey, setSelectedActorKey] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
+  const [pdfStatus, setPdfStatus] = useState('idle'); // 'idle' | 'downloaded' | 'error'
+  const [pdfError, setPdfError] = useState('');
+  const [internalTimeFormat, setInternalTimeFormat] = useState(() =>
+    timeFormat === '24h' ? '24h' : '12h'
+  );
   const copyTimerRef = useRef(null);
+  const pdfTimerRef = useRef(null);
+
+  const isControlledTime = typeof onToggleTimeFormat === 'function';
+  const activeTimeFormat = isControlledTime
+    ? timeFormat === '24h'
+      ? '24h'
+      : '12h'
+    : internalTimeFormat;
+
+  const handleToggleTime = () => {
+    const nextFormat = activeTimeFormat === '24h' ? '12h' : '24h';
+    if (isControlledTime) {
+      onToggleTimeFormat(nextFormat);
+    } else {
+      setInternalTimeFormat(nextFormat);
+    }
+  };
+
+  useEffect(() => {
+    if (!isControlledTime && (timeFormat === '12h' || timeFormat === '24h')) {
+      setInternalTimeFormat(timeFormat);
+    }
+  }, [timeFormat, isControlledTime]);
 
   useEffect(() => {
     setSelectedActorKey(null);
+    setPdfStatus('idle');
+    setPdfError('');
   }, [snapshot]);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
+      }
+      if (pdfTimerRef.current) {
+        clearTimeout(pdfTimerRef.current);
       }
     };
   }, []);
@@ -136,6 +178,39 @@ export function CallSheetPreview({
     }
   };
 
+  const handleDownloadPdf = () => {
+    if (!normalized) return;
+    setPdfError('');
+    try {
+      const exportSnapshot = {
+        ...snapshot,
+        shoot: normalized.shoot,
+        scenes: normalized.sortedScenes,
+        cast: normalized.sortedCast,
+        locations: {
+          main: {
+            name: normalized.mainLocation,
+            address: normalized.mainAddress,
+          },
+          additional: normalized.additionalLocations,
+        },
+      };
+      downloadCallSheetPdf(exportSnapshot, { timeFormat: activeTimeFormat });
+      setPdfStatus('downloaded');
+      if (pdfTimerRef.current) {
+        clearTimeout(pdfTimerRef.current);
+      }
+      pdfTimerRef.current = setTimeout(() => {
+        setPdfStatus((prev) => (prev === 'downloaded' ? 'idle' : prev));
+      }, 2500);
+    } catch (err) {
+      setPdfStatus('error');
+      setPdfError(
+        err?.message || 'Unable to generate PDF file. Use Print as an alternative.'
+      );
+    }
+  };
+
   const normalized = useMemo(() => {
     if (!snapshot || typeof snapshot !== 'object') return null;
 
@@ -144,7 +219,7 @@ export function CallSheetPreview({
     const mainAddress = snapshot.locations?.main?.address || shoot.mainAddress || '';
 
     const rawScenes = Array.isArray(snapshot.scenes) ? snapshot.scenes : [];
-    const sortedScenes = sortScenesChronologically(
+    const baseSortedScenes = sortScenesChronologically(
       rawScenes.map((scene) => {
         const useMain = Boolean(scene?.useMainLocation);
         return {
@@ -159,7 +234,7 @@ export function CallSheetPreview({
 
     const sceneById = new Map();
     const sceneOrderIndex = new Map();
-    sortedScenes.forEach((sc, index) => {
+    baseSortedScenes.forEach((sc, index) => {
       if (sc?.id) {
         sceneById.set(sc.id, sc);
         sceneOrderIndex.set(sc.id, index);
@@ -188,6 +263,61 @@ export function CallSheetPreview({
         ...member,
         assignedScenes,
       };
+    });
+
+    // Resolve requiredCast per scene (preferring precomputed scene.requiredCast, falling back to cast matching)
+    const sortedScenes = baseSortedScenes.map((scene) => {
+      const precomputed = Array.isArray(scene?.requiredCast)
+        ? scene.requiredCast
+            .map((rc) => ({
+              id: safeStr(rc?.id),
+              actorName: safeStr(rc?.actorName),
+              characterName: safeStr(rc?.characterName),
+              callTime: safeStr(rc?.callTime),
+            }))
+            .filter((rc) => rc.actorName.length > 0)
+        : [];
+
+      if (precomputed.length > 0) {
+        return { ...scene, requiredCast: precomputed };
+      }
+
+      const sid = safeStr(scene?.id);
+      const snum = safeStr(scene?.sceneNumber).toLowerCase();
+      const matched = [];
+      const seenKeys = new Set();
+
+      for (const member of sortedCast) {
+        const memberIds = Array.isArray(member?.sceneIds)
+          ? member.sceneIds.map((id) => safeStr(id))
+          : [];
+        const assignedList = Array.isArray(member?.assignedScenes) ? member.assignedScenes : [];
+        const matchesScene =
+          (sid && memberIds.includes(sid)) ||
+          assignedList.some(
+            (assigned) =>
+              (sid && safeStr(assigned?.id) === sid) ||
+              (snum && safeStr(assigned?.sceneNumber).toLowerCase() === snum)
+          );
+
+        if (!matchesScene) continue;
+
+        const actorName = safeStr(member?.actorName);
+        if (!actorName) continue;
+        const characterName = safeStr(member?.characterName);
+        const dedupeKey = safeStr(member?.id) || `${actorName.toLowerCase()}||${characterName.toLowerCase()}`;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+
+        matched.push({
+          id: safeStr(member?.id),
+          actorName,
+          characterName,
+          callTime: safeStr(member?.callTime),
+        });
+      }
+
+      return { ...scene, requiredCast: matched };
     });
 
     const additionalLocations = Array.isArray(snapshot.locations?.additional)
@@ -235,7 +365,9 @@ export function CallSheetPreview({
   const formattedShootDate =
     formatDateDisplay(shoot.shootDate) || safeStr(shoot.shootDate) || 'Date TBD';
   const formattedGeneralCall =
-    formatTime12h(shoot.generalCallTime) || safeStr(shoot.generalCallTime) || 'TBD';
+    formatTimeDisplay(shoot.generalCallTime, activeTimeFormat) ||
+    safeStr(shoot.generalCallTime) ||
+    'TBD';
   const contactNameStr = safeStr(shoot.contactName);
   const contactPhoneStr = safeStr(shoot.contactPhone);
   const hasContactName = contactNameStr.length > 0;
@@ -243,9 +375,22 @@ export function CallSheetPreview({
   const telHrefValue = contactPhoneStr.replace(/(?!^\+)[^\d]/g, '');
   const hasDialableDigits = /\d/.test(telHrefValue);
 
+  const shootDayStr = safeStr(shoot.shootDay);
+  const issuerNameStr = safeStr(shoot.issuerName);
+  const issuerRoleStr = safeStr(shoot.issuerRole);
+  const hasIssuer = issuerNameStr.length > 0 || issuerRoleStr.length > 0;
+  const issuerDisplay =
+    issuerNameStr && issuerRoleStr
+      ? `${issuerNameStr} (${issuerRoleStr})`
+      : issuerNameStr || issuerRoleStr;
+  const parkingInfoStr = safeStr(shoot.parkingInfo);
+  const hospitalInfoStr = safeStr(shoot.hospitalInfo);
+  const productionNotesStr = safeStr(shoot.productionNotes);
+
   const firstScene = sortedScenes[0] || null;
   const firstSceneTime = firstScene
-    ? formatTime12h(firstScene.scheduledTime) || safeStr(firstScene.scheduledTime)
+    ? formatTimeDisplay(firstScene.scheduledTime, activeTimeFormat) ||
+      safeStr(firstScene.scheduledTime)
     : '';
   const firstSceneNum = firstScene ? safeStr(firstScene.sceneNumber) : '';
   const offSiteCount = additionalLocations.length;
@@ -296,16 +441,46 @@ export function CallSheetPreview({
       <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-paper)] border-2 border-[var(--ink)] p-3 sm:p-4 neo-shadow">
         {isPublic ? (
           <>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="neo-badge neo-badge-lavender">
                 <Eye className="w-4 h-4" aria-hidden="true" />
                 <span>Read-Only Public Call Sheet</span>
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={handlePrint} className="neo-btn neo-btn-gold">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleTime}
+                aria-pressed={activeTimeFormat === '24h'}
+                aria-label={`Toggle time display format (currently ${activeTimeFormat})`}
+                className="neo-btn neo-btn-paper neo-btn-sm"
+              >
+                <Clock className="w-4 h-4" aria-hidden="true" />
+                <span>12h / 24h</span>
+                <span className="neo-badge neo-badge-cream text-xs py-0 px-1.5">
+                  {activeTimeFormat}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="neo-btn neo-btn-gold"
+              >
+                {pdfStatus === 'downloaded' ? (
+                  <>
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                    <span>Downloaded!</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Download PDF</span>
+                  </>
+                )}
+              </button>
+              <button type="button" onClick={handlePrint} className="neo-btn neo-btn-paper">
                 <Printer className="w-4 h-4" aria-hidden="true" />
-                <span>Print / Save as PDF</span>
+                <span>Print</span>
               </button>
             </div>
           </>
@@ -334,6 +509,20 @@ export function CallSheetPreview({
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
+                onClick={handleToggleTime}
+                aria-pressed={activeTimeFormat === '24h'}
+                aria-label={`Toggle time display format (currently ${activeTimeFormat})`}
+                className="neo-btn neo-btn-paper neo-btn-sm"
+              >
+                <Clock className="w-4 h-4" aria-hidden="true" />
+                <span>12h / 24h</span>
+                <span className="neo-badge neo-badge-cream text-xs py-0 px-1.5">
+                  {activeTimeFormat}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenShare}
                 className="neo-btn neo-btn-mint"
               >
@@ -343,16 +532,40 @@ export function CallSheetPreview({
 
               <button
                 type="button"
+                onClick={handleDownloadPdf}
+                className={`neo-btn ${isOutdated ? 'neo-btn-paper' : 'neo-btn-gold'}`}
+              >
+                {pdfStatus === 'downloaded' ? (
+                  <>
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                    <span>Downloaded!</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Download PDF</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handlePrint}
                 className="neo-btn neo-btn-paper"
               >
                 <Printer className="w-4 h-4" aria-hidden="true" />
-                <span>Print / Save as PDF</span>
+                <span>Print</span>
               </button>
             </div>
           </>
         )}
       </div>
+
+      {pdfStatus === 'error' && pdfError ? (
+        <div role="alert" className="no-print neo-card-danger p-3.5 text-sm font-medium">
+          <strong>PDF Export Error:</strong> {pdfError}
+        </div>
+      ) : null}
 
       {/* Outdated Snapshot Warning Banner (Editor Preview Only) */}
       {!isPublic && isOutdated ? (
@@ -382,9 +595,14 @@ export function CallSheetPreview({
         <header className="border-b-2 border-[var(--ink)] pb-5 mb-5 print-keep">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 mb-3 bg-[var(--bg-sand-soft)] border-2 border-[var(--ink)] text-xs font-bold tracking-wide">
-                <Clapperboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>SetSync Production Call Sheet</span>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-[var(--bg-sand-soft)] border-2 border-[var(--ink)] text-xs font-bold tracking-wide">
+                  <Clapperboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>SetSync Production Call Sheet</span>
+                </div>
+                {shootDayStr ? (
+                  <span className="neo-badge neo-badge-cream text-xs">{shootDayStr}</span>
+                ) : null}
               </div>
 
               <h1 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight break-words">
@@ -395,6 +613,19 @@ export function CallSheetPreview({
                 <p className="mt-2 text-xs sm:text-sm font-medium text-[var(--ink-muted)]">
                   Generated {generatedDisplay}
                 </p>
+              ) : null}
+
+              {hasIssuer ? (
+                <div className="mt-2 text-xs sm:text-sm text-[var(--ink)] space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 font-semibold">
+                    <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Issued by: {issuerDisplay}</span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Self-reported issuer details · verify unfamiliar links with your production
+                    office.
+                  </p>
+                </div>
               ) : null}
 
               <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -553,6 +784,32 @@ export function CallSheetPreview({
           </div>
         </section>
 
+        {/* Production & Safety Notices (if provided) */}
+        {productionNotesStr ? (
+          <section
+            aria-labelledby="production-safety-heading"
+            className="print-keep neo-card-callout bg-[var(--bg-paper)] print:bg-white p-4 mb-6"
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert
+                className="w-5 h-5 shrink-0 mt-0.5 text-[var(--ink)]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="production-safety-heading"
+                  className="font-display text-base font-bold text-[var(--ink)] mb-1"
+                >
+                  Production &amp; Safety Notices
+                </h2>
+                <p className="text-sm text-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                  {productionNotesStr}
+                </p>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {/* Quick-Lookup & Urgent Call Briefing Bar (Screen Only) */}
         <section
           aria-labelledby="quick-lookup-heading"
@@ -659,7 +916,8 @@ export function CallSheetPreview({
                 <div className="border-2 border-[var(--ink)] bg-[var(--accent-cream)] p-2.5">
                   <div className="text-xs font-bold text-[var(--ink-muted)]">Report At</div>
                   <div className="font-display text-lg font-bold text-[var(--ink)]">
-                    {formatTime12h(selectedActor.callTime) || selectedActor.callTime}
+                    {formatTimeDisplay(selectedActor.callTime, activeTimeFormat) ||
+                      selectedActor.callTime}
                   </div>
                 </div>
 
@@ -677,7 +935,7 @@ export function CallSheetPreview({
                   <div className="font-display font-bold text-base break-words [overflow-wrap:anywhere]">
                     {firstAssignedFullScene
                       ? `Sc. ${firstAssignedFullScene.sceneNumber} at ${
-                          formatTime12h(firstAssignedFullScene.scheduledTime) ||
+                          formatTimeDisplay(firstAssignedFullScene.scheduledTime, activeTimeFormat) ||
                           firstAssignedFullScene.scheduledTime
                         }`
                       : 'No scenes assigned yet'}
@@ -775,26 +1033,32 @@ export function CallSheetPreview({
               >
                 <thead>
                   <tr className="bg-[var(--bg-sand-soft)] border-b-2 border-[var(--ink)]">
-                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-24">
+                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-20">
                       Scene #
                     </th>
                     <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)]">
                       Description
                     </th>
-                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-32">
+                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-28">
                       Shooting Time
                     </th>
-                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-44">
+                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-40">
                       Shooting Location
                     </th>
-                    <th className="py-2.5 px-3 font-display text-sm font-bold w-56">
+                    <th className="py-2.5 px-3 font-display text-sm font-bold border-r border-[var(--ink)] w-44">
                       Shooting Address
+                    </th>
+                    <th className="py-2.5 px-3 font-display text-sm font-bold w-40">
+                      Required Cast
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {sortedScenes.map((scene, index) => {
                     const isMatch = sceneMatchesSelectedActor(scene);
+                    const requiredCastList = Array.isArray(scene.requiredCast)
+                      ? scene.requiredCast
+                      : [];
                     return (
                       <tr
                         key={scene.id || `${scene.sceneNumber}-${index}`}
@@ -811,7 +1075,8 @@ export function CallSheetPreview({
                           {scene.description}
                         </td>
                         <td className="py-2.5 px-3 text-sm font-bold border-r border-[var(--ink)] whitespace-nowrap">
-                          {formatTime12h(scene.scheduledTime) || scene.scheduledTime}
+                          {formatTimeDisplay(scene.scheduledTime, activeTimeFormat) ||
+                            scene.scheduledTime}
                         </td>
                         <td className="py-2.5 px-3 text-sm font-semibold border-r border-[var(--ink)] break-words [overflow-wrap:anywhere]">
                           {scene.resolvedLocation}
@@ -821,8 +1086,29 @@ export function CallSheetPreview({
                             </span>
                           ) : null}
                         </td>
-                        <td className="py-2.5 px-3 text-sm text-[var(--ink-subtle)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                        <td className="py-2.5 px-3 text-sm text-[var(--ink-subtle)] border-r border-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
                           {scene.resolvedAddress}
+                        </td>
+                        <td className="py-2.5 px-3 text-sm">
+                          {requiredCastList.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {requiredCastList.map((rc, rcIdx) => (
+                                <span
+                                  key={rc.id || `${rc.actorName}-${rcIdx}`}
+                                  title={
+                                    rc.characterName
+                                      ? `${rc.actorName} (${rc.characterName})`
+                                      : rc.actorName
+                                  }
+                                  className="inline-flex items-center px-1.5 py-0.5 text-xs font-bold bg-[var(--bg-sand-soft)] border border-[var(--ink)]"
+                                >
+                                  {rc.actorName}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[var(--ink-muted)]">—</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -832,34 +1118,57 @@ export function CallSheetPreview({
 
               {/* Mobile Stacked Scene Cards */}
               <div className="md:hidden print:hidden space-y-3">
-                {visibleScenes.map((scene, index) => (
-                  <div
-                    key={scene.id || `${scene.sceneNumber}-${index}`}
-                    className="border-2 border-[var(--ink)] bg-[var(--bg-paper)] p-3.5 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="neo-badge neo-badge-gold font-display">
-                        Scene {scene.sceneNumber}
-                      </span>
-                      <span className="neo-badge bg-[var(--bg-sand-soft)]">
-                        <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>{formatTime12h(scene.scheduledTime) || scene.scheduledTime}</span>
-                      </span>
-                    </div>
-                    <p className="text-sm font-medium whitespace-pre-line break-words [overflow-wrap:anywhere]">
-                      {scene.description}
-                    </p>
-                    <div className="pt-2 border-t border-[var(--rule)] text-xs space-y-0.5">
-                      <div className="font-bold text-[var(--ink)] break-words [overflow-wrap:anywhere]">
-                        {scene.resolvedLocation}
-                        {!scene.useMainLocation ? ' (Off-site)' : ''}
+                {visibleScenes.map((scene, index) => {
+                  const requiredCastList = Array.isArray(scene.requiredCast)
+                    ? scene.requiredCast
+                    : [];
+                  return (
+                    <div
+                      key={scene.id || `${scene.sceneNumber}-${index}`}
+                      className="border-2 border-[var(--ink)] bg-[var(--bg-paper)] p-3.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="neo-badge neo-badge-gold font-display">
+                          Scene {scene.sceneNumber}
+                        </span>
+                        <span className="neo-badge bg-[var(--bg-sand-soft)]">
+                          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {formatTimeDisplay(scene.scheduledTime, activeTimeFormat) ||
+                              scene.scheduledTime}
+                          </span>
+                        </span>
                       </div>
-                      <div className="text-[var(--ink-subtle)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
-                        {scene.resolvedAddress}
+                      <p className="text-sm font-medium whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                        {scene.description}
+                      </p>
+                      <div className="pt-2 border-t border-[var(--rule)] text-xs flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-[var(--ink-muted)]">Cast:</span>
+                        {requiredCastList.length > 0 ? (
+                          requiredCastList.map((rc, rcIdx) => (
+                            <span
+                              key={rc.id || `${rc.actorName}-${rcIdx}`}
+                              className="inline-flex items-center px-1.5 py-0.5 text-xs font-bold bg-[var(--bg-sand-soft)] border border-[var(--ink)]"
+                            >
+                              {rc.actorName}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[var(--ink-muted)]">—</span>
+                        )}
+                      </div>
+                      <div className="pt-2 border-t border-[var(--rule)] text-xs space-y-0.5">
+                        <div className="font-bold text-[var(--ink)] break-words [overflow-wrap:anywhere]">
+                          {scene.resolvedLocation}
+                          {!scene.useMainLocation ? ' (Off-site)' : ''}
+                        </div>
+                        <div className="text-[var(--ink-subtle)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                          {scene.resolvedAddress}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}
@@ -941,7 +1250,8 @@ export function CallSheetPreview({
                         </td>
                         <td className="py-2.5 px-3 text-sm font-bold border-r border-[var(--ink)] whitespace-nowrap">
                           <span className="inline-block px-2 py-0.5 bg-[var(--accent-cream)] border border-[var(--ink)]">
-                            {formatTime12h(member.callTime) || member.callTime}
+                            {formatTimeDisplay(member.callTime, activeTimeFormat) ||
+                              member.callTime}
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-sm">
@@ -952,7 +1262,7 @@ export function CallSheetPreview({
                                   key={sc.id || `${sc.sceneNumber}-${scIdx}`}
                                   title={
                                     sc.scheduledTime
-                                      ? `Scene ${sc.sceneNumber} (${formatTime12h(sc.scheduledTime)})`
+                                      ? `Scene ${sc.sceneNumber} (${formatTimeDisplay(sc.scheduledTime, activeTimeFormat)})`
                                       : `Scene ${sc.sceneNumber}`
                                   }
                                   className="inline-flex items-center px-2 py-0.5 text-xs font-bold bg-[var(--bg-sand-soft)] border border-[var(--ink)]"
@@ -990,7 +1300,9 @@ export function CallSheetPreview({
                       </div>
                       <span className="neo-badge neo-badge-cream shrink-0">
                         <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>{formatTime12h(member.callTime) || member.callTime}</span>
+                        <span>
+                          {formatTimeDisplay(member.callTime, activeTimeFormat) || member.callTime}
+                        </span>
                       </span>
                     </div>
 
@@ -1020,7 +1332,7 @@ export function CallSheetPreview({
           )}
         </section>
 
-        {/* D. Location Information */}
+        {/* D. Location & Logistics Information */}
         <section aria-labelledby="location-info-heading" className="mb-6">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b-2 border-[var(--ink)]">
             <h2
@@ -1028,7 +1340,7 @@ export function CallSheetPreview({
               className="font-display text-lg sm:text-xl font-bold flex items-center gap-2"
             >
               <MapPin className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span>Location Information</span>
+              <span>Location &amp; Logistics Information</span>
             </h2>
           </div>
 
@@ -1121,6 +1433,34 @@ export function CallSheetPreview({
                 All scheduled scenes are filming at the main shooting location above.
               </p>
             )}
+
+            {parkingInfoStr || hospitalInfoStr ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                {parkingInfoStr ? (
+                  <div className="print-keep border-2 border-[var(--ink)] bg-[var(--bg-paper)] print:bg-white p-3.5 min-w-0 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-muted)]">
+                      <Car className="w-4 h-4 shrink-0 text-[var(--ink)]" aria-hidden="true" />
+                      <span>Parking / Base Camp</span>
+                    </div>
+                    <p className="text-sm text-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                      {parkingInfoStr}
+                    </p>
+                  </div>
+                ) : null}
+
+                {hospitalInfoStr ? (
+                  <div className="print-keep border-2 border-[var(--ink)] bg-[var(--danger-bg)]/50 print:bg-white p-3.5 min-w-0 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--danger-ink)]">
+                      <Hospital className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Nearest Hospital / Emergency</span>
+                    </div>
+                    <p className="text-sm font-medium text-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                      {hospitalInfoStr}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </section>
 

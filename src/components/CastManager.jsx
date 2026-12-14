@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { AlertTriangle, Clock, Pencil, Trash2, User, Users } from 'lucide-react';
 import {
-  formatTime12h,
+  formatTimeDisplay,
   sortCastChronologically,
   sortScenesChronologically,
 } from '../utils/timeUtils';
@@ -16,6 +16,7 @@ export function CastManager({
   scenes = [],
   editingCastId = null,
   scheduleErrors = {},
+  timeFormat = '12h',
   resetSignal = 0,
   onAddCast,
   onUpdateCast,
@@ -162,7 +163,7 @@ export function CastManager({
                       </td>
                       <td className="py-3 px-3.5 align-top whitespace-nowrap">
                         <span className="neo-badge neo-badge-cream">
-                          {formatTime12h(member.callTime) || member.callTime}
+                          {formatTimeDisplay(member.callTime, timeFormat) || member.callTime}
                         </span>
                       </td>
                       <td className="py-3 px-3.5 align-top">
@@ -172,7 +173,7 @@ export function CastManager({
                               <span
                                 key={sc.id}
                                 className="neo-badge text-xs"
-                                title={`Scene ${sc.sceneNumber} (${formatTime12h(sc.scheduledTime)})`}
+                                title={`Scene ${sc.sceneNumber} (${formatTimeDisplay(sc.scheduledTime, timeFormat)})`}
                               >
                                 Sc. {sc.sceneNumber}
                               </span>
@@ -235,7 +236,7 @@ export function CastManager({
                     </div>
                     <span className="neo-badge neo-badge-cream shrink-0">
                       <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      {formatTime12h(member.callTime) || member.callTime}
+                      {formatTimeDisplay(member.callTime, timeFormat) || member.callTime}
                     </span>
                   </div>
 

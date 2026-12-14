@@ -56,7 +56,7 @@
 
 @media (max-width: 800px) {
   :root {
-    --site-header-height: 132px;
+    --site-header-height: 120px;
   }
 }
 

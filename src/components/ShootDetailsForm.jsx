@@ -1,23 +1,54 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Camera, Clock, MapPin, Phone, User } from 'lucide-react';
-import { formatDateDisplay, formatTime12h } from '../utils/timeUtils';
+import {
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  MapPin,
+  Phone,
+  ShieldAlert,
+  User,
+} from 'lucide-react';
+import { formatDateDisplay, formatTimeDisplay } from '../utils/timeUtils';
 import { validateShootDetails } from '../utils/validation';
 
+function hasOptionalLogisticsData(shoot) {
+  if (!shoot || typeof shoot !== 'object') return false;
+  return Boolean(
+    shoot.issuerName?.trim() ||
+      shoot.issuerRole?.trim() ||
+      shoot.shootDay?.trim() ||
+      shoot.parkingInfo?.trim() ||
+      shoot.hospitalInfo?.trim() ||
+      shoot.productionNotes?.trim()
+  );
+}
+
 /**
- * Production Details editor section with live formatted date/time badges and inline validation.
+ * Production Details editor section with live formatted date/time badges, inline validation,
+ * and collapsible Logistics, Safety & Issuer Info fields.
  */
 export function ShootDetailsForm({
   shoot,
+  timeFormat = '12h',
   forceShowErrors = false,
   resetSignal = 0,
   onChangeField,
-  onOpenImport,
 }) {
   const [touched, setTouched] = useState({});
+  const hasLogistics = hasOptionalLogisticsData(shoot);
+  const [logisticsOpen, setLogisticsOpen] = useState(hasLogistics);
 
   useEffect(() => {
     setTouched({});
+    setLogisticsOpen(hasOptionalLogisticsData(shoot));
   }, [resetSignal]);
+
+  useEffect(() => {
+    if (hasLogistics) {
+      setLogisticsOpen(true);
+    }
+  }, [hasLogistics]);
 
   const { errors } = validateShootDetails(shoot);
 
@@ -29,7 +60,7 @@ export function ShootDetailsForm({
     touched[field] || forceShowErrors ? errors[field] : '';
 
   const formattedDate = formatDateDisplay(shoot.shootDate);
-  const formattedCallTime = formatTime12h(shoot.generalCallTime);
+  const formattedCallTime = formatTimeDisplay(shoot.generalCallTime, timeFormat);
 
   const productionNameError = getFieldError('productionName');
   const shootDateError = getFieldError('shootDate');
@@ -57,17 +88,6 @@ export function ShootDetailsForm({
             Core shoot date, general call time, primary location, and production point of contact.
           </p>
         </div>
-
-        {typeof onOpenImport === 'function' && (
-          <button
-            type="button"
-            onClick={onOpenImport}
-            className="neo-btn neo-btn-cream neo-btn-sm"
-          >
-            <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Upload Photo / AI Fill</span>
-          </button>
-        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
@@ -275,6 +295,116 @@ export function ShootDetailsForm({
             </p>
           )}
         </div>
+      </div>
+
+      {/* Collapsible Logistics, Safety & Issuer Info */}
+      <div className="pt-2 border-t-2 border-[#d5d9d0] space-y-4">
+        <button
+          type="button"
+          aria-expanded={logisticsOpen}
+          onClick={() => setLogisticsOpen((prev) => !prev)}
+          className="neo-btn neo-btn-cream neo-btn-sm"
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>
+            {logisticsOpen
+              ? '− Logistics, Safety & Issuer Info'
+              : '+ Logistics, Safety & Issuer Info'}
+          </span>
+          {logisticsOpen ? (
+            <ChevronUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-4 h-4 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        {logisticsOpen && (
+          <div className="p-4 sm:p-5 bg-[#f6f3e9] border-2 border-[#202720] grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="shoot-issuer-name" className="neo-label">
+                Prepared By (Issuer Name)
+              </label>
+              <input
+                id="shoot-issuer-name"
+                type="text"
+                value={shoot.issuerName || ''}
+                onChange={(e) => onChangeField('issuerName', e.target.value)}
+                placeholder="e.g. Alex Rivera"
+                className="neo-input"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="shoot-issuer-role" className="neo-label">
+                Issuer Role
+              </label>
+              <input
+                id="shoot-issuer-role"
+                type="text"
+                value={shoot.issuerRole || ''}
+                onChange={(e) => onChangeField('issuerRole', e.target.value)}
+                placeholder="e.g. 1st Assistant Director"
+                className="neo-input"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="shoot-day" className="neo-label">
+                Shoot Day
+              </label>
+              <input
+                id="shoot-day"
+                type="text"
+                value={shoot.shootDay || ''}
+                onChange={(e) => onChangeField('shootDay', e.target.value)}
+                placeholder="e.g. Day 1 of 4"
+                className="neo-input"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="shoot-hospital-info" className="neo-label">
+                Nearest Hospital / Emergency Info
+              </label>
+              <input
+                id="shoot-hospital-info"
+                type="text"
+                value={shoot.hospitalInfo || ''}
+                onChange={(e) => onChangeField('hospitalInfo', e.target.value)}
+                placeholder="e.g. City General Hospital · 120 Care Ave"
+                className="neo-input"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label htmlFor="shoot-parking-info" className="neo-label">
+                Parking / Base Camp Instructions
+              </label>
+              <textarea
+                id="shoot-parking-info"
+                rows={2}
+                value={shoot.parkingInfo || ''}
+                onChange={(e) => onChangeField('parkingInfo', e.target.value)}
+                placeholder="Crew parking lot gate, unit truck staging, shuttle timing"
+                className="neo-textarea min-h-[48px]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label htmlFor="shoot-production-notes" className="neo-label">
+                Production &amp; Safety Notes
+              </label>
+              <textarea
+                id="shoot-production-notes"
+                rows={2}
+                value={shoot.productionNotes || ''}
+                onChange={(e) => onChangeField('productionNotes', e.target.value)}
+                placeholder="Safety briefings, weather cover, meal break notes, quiet zones"
+                className="neo-textarea min-h-[48px]"
+              />
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

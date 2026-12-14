@@ -9,7 +9,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { buildShareUrl } from '../utils/shareUtils';
+import { buildShareUrl, buildShareUrlAsync } from '../utils/shareUtils';
 import { formatDateDisplay, formatTime12h } from '../utils/timeUtils';
 
 /**
@@ -53,7 +53,7 @@ export function ShareDialog({ open, snapshot, isOutdated = false, onClose }) {
     };
   }, []);
 
-  const shareResult = useMemo(() => {
+  const syncShareResult = useMemo(() => {
     if (!open || !snapshot) return null;
     const baseHref =
       typeof window !== 'undefined' && window.location
@@ -61,6 +61,33 @@ export function ShareDialog({ open, snapshot, isOutdated = false, onClose }) {
         : 'http://localhost/';
     return buildShareUrl(snapshot, baseHref);
   }, [open, snapshot]);
+
+  const [asyncShareResult, setAsyncShareResult] = useState(null);
+
+  useEffect(() => {
+    if (!open || !snapshot) {
+      setAsyncShareResult(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const baseHref =
+      typeof window !== 'undefined' && window.location
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'http://localhost/';
+
+    buildShareUrlAsync(snapshot, baseHref).then((res) => {
+      if (!cancelled) {
+        setAsyncShareResult(res);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, snapshot]);
+
+  const shareResult = asyncShareResult ?? syncShareResult;
 
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
