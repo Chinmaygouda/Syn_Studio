@@ -626,60 +626,70 @@ export function Dashboard() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={handleGenerateCallSheet}
-                  className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
-                >
-                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Generate Call Sheet</span>
-                </button>
+              <div className="space-y-3 pt-1">
+                {/* Primary & Quick-Start Actions */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleGenerateCallSheet}
+                    className="neo-btn neo-btn-gold border-[3px] neo-shadow-md"
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Generate Call Sheet</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleRequestLoadDemo}
-                  className="neo-btn neo-btn-mint"
-                >
-                  <PlayCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Load Demo Shoot</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleRequestLoadDemo}
+                    className="neo-btn neo-btn-mint"
+                  >
+                    <PlayCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Load Demo Shoot</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setImportOpen(true)}
-                  className="neo-btn neo-btn-cream"
-                >
-                  <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Upload Paper / AI Auto-Fill</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(true)}
+                    className="neo-btn neo-btn-cream"
+                  >
+                    <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Upload Paper / AI Auto-Fill</span>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => jumpToSection('section-shoot-details')}
-                  className="neo-btn neo-btn-paper neo-btn-sm"
-                >
-                  <Clapperboard className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Production Details</span>
-                </button>
+                {/* Section Quick-Jump Strip */}
+                <div className="flex flex-wrap items-center gap-2 pt-3 border-t-2 border-[#d5d9d0]">
+                  <span className="text-xs font-bold text-[#59645d] mr-1">
+                    Jump to:
+                  </span>
 
-                <button
-                  type="button"
-                  onClick={() => jumpToSection('section-scene-schedule')}
-                  className="neo-btn neo-btn-paper neo-btn-sm"
-                >
-                  <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Scene Schedule ({draft.scenes.length})</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSection('section-shoot-details')}
+                    className="neo-btn neo-btn-paper neo-btn-sm"
+                  >
+                    <Clapperboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Production Details</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => jumpToSection('section-cast-talent')}
-                  className="neo-btn neo-btn-paper neo-btn-sm"
-                >
-                  <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Cast &amp; Talent ({draft.cast.length})</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSection('section-scene-schedule')}
+                    className="neo-btn neo-btn-paper neo-btn-sm"
+                  >
+                    <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Scene Schedule ({draft.scenes.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => jumpToSection('section-cast-talent')}
+                    className="neo-btn neo-btn-paper neo-btn-sm"
+                  >
+                    <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Cast &amp; Talent ({draft.cast.length})</span>
+                  </button>
+                </div>
               </div>
             </section>
 

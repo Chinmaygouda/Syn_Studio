@@ -45,12 +45,12 @@ function loadImageElement(src) {
 }
 
 /**
- * Client-side HTML5 canvas image resizer/compressor (maxDimension = 1600, JPEG quality 0.82)
- * producing a compact data:image/jpeg;base64,... URL well under Vercel's 4.5MB limit.
+ * Client-side HTML5 canvas image resizer/compressor (maxDimension = 1280, min 32px, JPEG quality 0.82)
+ * producing a compact data:image/jpeg;base64,... URL well under Vercel's 4.5MB limit & Groq's token budget.
  */
 export async function compressImageFileToDataUrl(
   file,
-  { maxDimension = 1600, quality = 0.82 } = {}
+  { maxDimension = 1280, quality = 0.82 } = {}
 ) {
   if (!file) {
     throw new Error('Select an image file first.');
@@ -80,8 +80,10 @@ export async function compressImageFileToDataUrl(
     const naturalWidth = img.naturalWidth || img.width || 1;
     const naturalHeight = img.naturalHeight || img.height || 1;
     const scale = Math.min(1, maxDimension / Math.max(naturalWidth, naturalHeight));
-    const width = Math.max(1, Math.round(naturalWidth * scale));
-    const height = Math.max(1, Math.round(naturalHeight * scale));
+    const drawnWidth = Math.max(1, Math.round(naturalWidth * scale));
+    const drawnHeight = Math.max(1, Math.round(naturalHeight * scale));
+    const width = Math.max(32, drawnWidth);
+    const height = Math.max(32, drawnHeight);
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -91,10 +93,12 @@ export async function compressImageFileToDataUrl(
       throw new Error('Browser canvas context is unavailable for image compression.');
     }
 
-    // Paint solid white backdrop before drawing so transparent PNGs compress cleanly as JPEG
+    // Paint solid white backdrop so transparent PNGs or tiny images padded to >=32px encode cleanly
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    const offsetX = Math.floor((width - drawnWidth) / 2);
+    const offsetY = Math.floor((height - drawnHeight) / 2);
+    ctx.drawImage(img, offsetX, offsetY, drawnWidth, drawnHeight);
 
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_LENGTH) {
@@ -346,7 +350,7 @@ export function SceneImportDialog({
     if (!rawText.trim() || isExtracting) return;
     runAiExtraction(
       { mode: 'text', text: rawText },
-      'Groq Smart AI Text Parser (openai/gpt-oss-120b)'
+      'Groq Smart AI Text Parser'
     );
   };
 
@@ -519,7 +523,7 @@ export function SceneImportDialog({
                   Groq Vision AI · Paper Call Sheet / Handwritten Notes
                 </span>
                 <span className="text-xs text-[#59645d]">
-                  Auto-resized on device (&le;1600px JPEG) before upload
+                  Auto-resized on device (&le;1280px JPEG) before upload
                 </span>
               </div>
 
@@ -646,7 +650,7 @@ export function SceneImportDialog({
             <div role="tabpanel" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="neo-badge neo-badge-cream">
-                  Choose Offline Rule-Based Parser or Smart AI Parse (openai/gpt-oss-120b)
+                  Choose Offline Rule-Based Parser or Smart AI Parse (Groq AI)
                 </span>
                 <button
                   type="button"

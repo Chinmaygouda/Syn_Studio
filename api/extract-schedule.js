@@ -1,12 +1,34 @@
-const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-export const GROQ_IMAGE_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
-export const GROQ_TEXT_MODEL = 'openai/gpt-oss-120b';
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+
+export const GROQ_IMAGE_MODELS = [
+  'qwen/qwen3.8-27b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+];
+
+export const GROQ_TEXT_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'allam-2-7b',
+];
+
+export const GROQ_IMAGE_MODEL = GROQ_IMAGE_MODELS[0];
+export const GROQ_TEXT_MODEL = GROQ_TEXT_MODELS[0];
 export const MAX_PAYLOAD_BYTES = 4_500_000;
 export const MAX_IMAGE_DATA_URL_LENGTH = 4_500_000;
 export const MAX_TEXT_INPUT_LENGTH = 20_000;
 
 const IMAGE_DATA_URL_RE =
   /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const FALLBACK_HTTP_STATUSES = new Set([400, 403, 404, 429]);
+const NON_EXTRACTION_MODEL_RE =
+  /whisper|tts|orpheus|playai|guard|safeguard|embed|rerank|moderation/i;
+const DYNAMIC_VISION_MODEL_RE =
+  /qwen3\.8|qwen2\.5-vl|qwen.*vl|llama-4|scout|maverick|vision|vl\b|pixtral|llava|multimodal|gemma-3/i;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -14,49 +36,16 @@ function isPlainObject(value) {
 
 function buildExtractionPrompt() {
   return [
-    'You are a film production schedule extractor. Extract structured call sheet data from the provided input.',
-    'Return ONLY a valid JSON object matching this exact schema:',
-    '{',
-    '  "shoot": {',
-    '    "productionName": "",',
-    '    "shootDate": "",',
-    '    "generalCallTime": "",',
-    '    "mainLocation": "",',
-    '    "mainAddress": "",',
-    '    "contactName": "",',
-    '    "contactPhone": ""',
-    '  },',
-    '  "scenes": [',
-    '    {',
-    '      "sceneNumber": "",',
-    '      "description": "",',
-    '      "scheduledTime": "",',
-    '      "location": "",',
-    '      "address": ""',
-    '    }',
-    '  ],',
-    '  "cast": [',
-    '    {',
-    '      "actorName": "",',
-    '      "characterName": "",',
-    '      "callTime": "",',
-    '      "sceneNumbers": []',
-    '    }',
-    '  ]',
-    '}',
-    'Rules:',
-    '- Format shootDate as YYYY-MM-DD when clearly present; otherwise "".',
-    '- Format times (generalCallTime, scheduledTime, callTime) in 24-hour HH:mm if clear, or preserve exact written time string; leave "" if missing or illegible.',
-    '- NEVER invent or guess missing dates, times, names, scenes, or addresses.',
-    '- If a scene uses the main location or specifies no separate venue, leave scene location and address as "".',
-    '- Return "" for missing strings and [] for missing arrays.',
+    'Extract film production schedule data as valid JSON matching this schema:',
+    '{"shoot":{"productionName":"","shootDate":"","generalCallTime":"","mainLocation":"","mainAddress":"","contactName":"","contactPhone":""},"scenes":[{"sceneNumber":"","description":"","scheduledTime":"","location":"","address":""}],"cast":[{"actorName":"","characterName":"","callTime":"","sceneNumbers":[]}]}',
+    'Rules: use YYYY-MM-DD for shootDate if clear else ""; use 24h HH:mm or exact written time else ""; never invent missing data; leave scene location/address "" when using main venue; return "" or [] when missing.',
   ].join('\n');
 }
 
-function stripMarkdownCodeFences(rawText) {
-  const trimmed = rawText.trim();
-  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fenceMatch ? fenceMatch[1].trim() : trimmed;
+function stripReasoningAndFences(rawText) {
+  const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(withoutThink);
+  return fenceMatch ? fenceMatch[1].trim() : withoutThink;
 }
 
 function sanitizeExtractedPayload(raw) {
@@ -116,9 +105,140 @@ function redactSecret(message, apiKey) {
   return text.replace(/gsk_[A-Za-z0-9_-]+/g, '[REDACTED]');
 }
 
+async function attemptGroqCompletion({ model, messages, apiKey, fetchImpl }) {
+  const maxTokens = 1536;
+  let groqResponse;
+
+  try {
+    groqResponse = await fetchImpl(GROQ_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.1,
+        max_tokens: maxTokens,
+        response_format: { type: 'json_object' },
+      }),
+    });
+  } catch {
+    return {
+      ok: false,
+      retryableModelError: false,
+      status: 502,
+      error:
+        'Could not reach the Groq extraction service. Check your connection and try again.',
+    };
+  }
+
+  let groqPayload = null;
+  try {
+    groqPayload = await groqResponse.json();
+  } catch {
+    groqPayload = null;
+  }
+
+  if (!groqResponse.ok) {
+    if (groqResponse.status === 401) {
+      return {
+        ok: false,
+        retryableModelError: false,
+        status: 502,
+        error:
+          'Server GROQ_API_KEY was rejected by Groq. Check your environment configuration.',
+      };
+    }
+
+    const upstreamMsg = redactSecret(groqPayload?.error?.message, apiKey);
+    const status =
+      groqResponse.status >= 400 && groqResponse.status < 600
+        ? groqResponse.status
+        : 502;
+    return {
+      ok: false,
+      retryableModelError: FALLBACK_HTTP_STATUSES.has(groqResponse.status),
+      status,
+      error: upstreamMsg || `Groq extraction failed (status ${groqResponse.status}).`,
+    };
+  }
+
+  const content = groqPayload?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    return {
+      ok: false,
+      retryableModelError: false,
+      status: 502,
+      error: 'AI extractor returned an empty response. Try a clearer image or text.',
+    };
+  }
+
+  let parsedJson;
+  try {
+    parsedJson = JSON.parse(stripReasoningAndFences(content));
+  } catch {
+    return {
+      ok: false,
+      retryableModelError: false,
+      status: 502,
+      error:
+        'AI extractor returned invalid JSON. Please try again or paste plain text.',
+    };
+  }
+
+  if (!isPlainObject(parsedJson)) {
+    return {
+      ok: false,
+      retryableModelError: false,
+      status: 502,
+      error: 'AI extractor returned an unexpected response structure.',
+    };
+  }
+
+  return {
+    ok: true,
+    model,
+    extracted: sanitizeExtractedPayload(parsedJson),
+  };
+}
+
+async function discoverAccessibleModels({ mode, triedModels, apiKey, fetchImpl }) {
+  try {
+    const modelsResponse = await fetchImpl(GROQ_MODELS_URL, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+    });
+    if (!modelsResponse || !modelsResponse.ok) return [];
+
+    const modelsPayload = await modelsResponse.json().catch(() => null);
+    const list = Array.isArray(modelsPayload?.data) ? modelsPayload.data : [];
+    const activeIds = list
+      .filter((entry) => entry && typeof entry.id === 'string' && entry.active !== false)
+      .map((entry) => entry.id.trim())
+      .filter(
+        (id) =>
+          id &&
+          !triedModels.has(id) &&
+          !NON_EXTRACTION_MODEL_RE.test(id)
+      );
+
+    if (mode === 'image') {
+      return activeIds.filter((id) => DYNAMIC_VISION_MODEL_RE.test(id));
+    }
+    return activeIds;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Shared schedule extraction routine used by both the Vercel Serverless Function
  * and the Vite dev-server middleware. Never exposes or logs the API key.
+ * Automatically falls back across verified models and dynamic /v1/models discovery.
  * Returns { status, data }.
  */
 export async function extractScheduleFromPayload({
@@ -146,7 +266,7 @@ export async function extractScheduleFromPayload({
   }
 
   const mode = body.mode;
-  let model;
+  let staticCandidates;
   let messages;
 
   if (mode === 'image') {
@@ -181,7 +301,7 @@ export async function extractScheduleFromPayload({
       };
     }
 
-    model = GROQ_IMAGE_MODEL;
+    staticCandidates = GROQ_IMAGE_MODELS;
     messages = [
       {
         role: 'user',
@@ -209,7 +329,7 @@ export async function extractScheduleFromPayload({
       };
     }
 
-    model = GROQ_TEXT_MODEL;
+    staticCandidates = GROQ_TEXT_MODELS;
     messages = [
       { role: 'system', content: buildExtractionPrompt() },
       { role: 'user', content: rawText },
@@ -224,98 +344,100 @@ export async function extractScheduleFromPayload({
     };
   }
 
-  let groqResponse;
-  try {
-    groqResponse = await fetchImpl(GROQ_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`,
-      },
-      body: JSON.stringify({
+  const triedModels = new Set();
+  const failures = [];
+  let allRetryable = true;
+
+  for (const model of staticCandidates) {
+    triedModels.add(model);
+    const attempt = await attemptGroqCompletion({
+      model,
+      messages,
+      apiKey: cleanKey,
+      fetchImpl,
+    });
+    if (attempt.ok) {
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          model: attempt.model,
+          extracted: attempt.extracted,
+        },
+      };
+    }
+    failures.push(attempt);
+    if (!attempt.retryableModelError) {
+      allRetryable = false;
+      break;
+    }
+  }
+
+  if (allRetryable) {
+    const discoveredModels = await discoverAccessibleModels({
+      mode,
+      triedModels,
+      apiKey: cleanKey,
+      fetchImpl,
+    });
+
+    for (const model of discoveredModels) {
+      triedModels.add(model);
+      const attempt = await attemptGroqCompletion({
         model,
         messages,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-      }),
-    });
-  } catch {
+        apiKey: cleanKey,
+        fetchImpl,
+      });
+      if (attempt.ok) {
+        return {
+          status: 200,
+          data: {
+            ok: true,
+            model: attempt.model,
+            extracted: attempt.extracted,
+          },
+        };
+      }
+      failures.push(attempt);
+      if (!attempt.retryableModelError) {
+        break;
+      }
+    }
+  }
+
+  // Prefer rate-limit (429) or accessible-model validation (400) errors over later 404 model-missing errors
+  const rateLimitFailure = failures.find((f) => f.status === 429);
+  const accessibleFailure = failures.find((f) => f.status !== 404 && f.status !== 403);
+  const lastFailure = failures[failures.length - 1] || null;
+  const primaryFailure = rateLimitFailure || accessibleFailure || lastFailure;
+
+  if (rateLimitFailure) {
     return {
-      status: 502,
+      status: 429,
       data: {
         ok: false,
-        error: 'Could not reach the Groq extraction service. Check your connection and try again.',
+        error: `Groq rate limit reached right now (${rateLimitFailure.error}). Wait ~15–30 seconds and retry, or use Paste Text -> Parse Lines (Offline Rules).`,
       },
     };
   }
 
-  let groqPayload = null;
-  try {
-    groqPayload = await groqResponse.json();
-  } catch {
-    groqPayload = null;
-  }
-
-  if (!groqResponse.ok) {
-    const upstreamMsg = redactSecret(groqPayload?.error?.message, cleanKey);
-    const status =
-      groqResponse.status === 401 || groqResponse.status === 403
-        ? 502
-        : groqResponse.status >= 400 && groqResponse.status < 600
-          ? groqResponse.status
-          : 502;
+  if (mode === 'image' && primaryFailure?.retryableModelError) {
+    const triedList = Array.from(triedModels).join(', ');
     return {
-      status,
+      status: primaryFailure.status === 400 ? 400 : 502,
       data: {
         ok: false,
-        error:
-          groqResponse.status === 401
-            ? 'Server GROQ_API_KEY was rejected by Groq. Check your environment configuration.'
-            : upstreamMsg || `Groq extraction failed (status ${groqResponse.status}).`,
-      },
-    };
-  }
-
-  const content = groqPayload?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) {
-    return {
-      status: 502,
-      data: {
-        ok: false,
-        error: 'AI extractor returned an empty response. Try a clearer image or text.',
-      },
-    };
-  }
-
-  let parsedJson;
-  try {
-    parsedJson = JSON.parse(stripMarkdownCodeFences(content));
-  } catch {
-    return {
-      status: 502,
-      data: {
-        ok: false,
-        error: 'AI extractor returned invalid JSON. Please try again or paste plain text.',
-      },
-    };
-  }
-
-  if (!isPlainObject(parsedJson)) {
-    return {
-      status: 502,
-      data: {
-        ok: false,
-        error: 'AI extractor returned an unexpected response structure.',
+        error: `No accessible Groq vision model succeeded for this image (tried: ${triedList}). Last error: ${primaryFailure.error} You can still use the Paste Text tab.`,
       },
     };
   }
 
   return {
-    status: 200,
+    status: primaryFailure?.status || 502,
     data: {
-      ok: true,
-      model,
-      extracted: sanitizeExtractedPayload(parsedJson),
+      ok: false,
+      error: primaryFailure?.error || 'Groq extraction failed.',
     },
   };
 }

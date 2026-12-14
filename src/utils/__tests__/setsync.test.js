@@ -49,7 +49,9 @@ import {
 import handler, {
   extractScheduleFromPayload,
   GROQ_IMAGE_MODEL,
+  GROQ_IMAGE_MODELS,
   GROQ_TEXT_MODEL,
+  GROQ_TEXT_MODELS,
 } from '../../../api/extract-schedule.js';
 
 function createValidDraft() {
@@ -905,7 +907,7 @@ describe('extractScheduleFromPayload (server endpoint)', () => {
     expect(badMode.data.ok).toBe(false);
   });
 
-  it('calls Groq Scout vision model for image mode and GPT-OSS-120B for text mode', async () => {
+  it('calls verified primary vision model for image mode and GPT-OSS-120B for text mode', async () => {
     const fakeExtracted = {
       shoot: {
         productionName: 'Paper Call Sheet',
@@ -931,7 +933,8 @@ describe('extractScheduleFromPayload (server endpoint)', () => {
     const imageFetch = vi.fn(async (_url, init) => {
       const sentBody = JSON.parse(init.body);
       expect(sentBody.model).toBe(GROQ_IMAGE_MODEL);
-      expect(GROQ_IMAGE_MODEL).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+      expect(GROQ_IMAGE_MODEL).toBe('qwen/qwen3.8-27b');
+      expect(GROQ_IMAGE_MODELS[0]).toBe('qwen/qwen3.8-27b');
       expect(sentBody.messages[0].content[1].type).toBe('image_url');
       return {
         ok: true,
@@ -950,13 +953,14 @@ describe('extractScheduleFromPayload (server endpoint)', () => {
     expect(imageFetch).toHaveBeenCalledTimes(1);
     expect(imageRes.status).toBe(200);
     expect(imageRes.data.ok).toBe(true);
-    expect(imageRes.data.model).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(imageRes.data.model).toBe('qwen/qwen3.8-27b');
     expect(imageRes.data.extracted.shoot.productionName).toBe('Paper Call Sheet');
 
     const textFetch = vi.fn(async (_url, init) => {
       const sentBody = JSON.parse(init.body);
       expect(sentBody.model).toBe(GROQ_TEXT_MODEL);
       expect(GROQ_TEXT_MODEL).toBe('openai/gpt-oss-120b');
+      expect(GROQ_TEXT_MODELS).toContain('qwen/qwen3.8-27b');
       return {
         ok: true,
         status: 200,
@@ -974,6 +978,160 @@ describe('extractScheduleFromPayload (server endpoint)', () => {
     expect(textFetch).toHaveBeenCalledTimes(1);
     expect(textRes.status).toBe(200);
     expect(textRes.data.model).toBe('openai/gpt-oss-120b');
+  });
+
+  it('falls back across static models on 404/429 and discovers accessible models via /v1/models', async () => {
+    const fakeExtracted = {
+      shoot: {
+        productionName: 'Fallback Film',
+        shootDate: '2026-12-20',
+        generalCallTime: '07:00',
+        mainLocation: 'Stage 2',
+        mainAddress: 'Bengaluru',
+        contactName: '',
+        contactPhone: '',
+      },
+      scenes: [
+        {
+          sceneNumber: '01',
+          description: 'Walk and talk',
+          scheduledTime: '08:00',
+          location: '',
+          address: '',
+        },
+      ],
+      cast: [],
+    };
+
+    // Case 1: primary text model returns 429 rate-limit, second static model succeeds
+    const textFallbackFetch = vi.fn(async (_url, init) => {
+      const sentBody = JSON.parse(init.body);
+      if (sentBody.model === GROQ_TEXT_MODELS[0]) {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ error: { message: 'Rate limit reached' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify(fakeExtracted) } }],
+        }),
+      };
+    });
+
+    const textRes = await extractScheduleFromPayload({
+      body: { mode: 'text', text: 'Fallback Film Stage 2' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: textFallbackFetch,
+    });
+    expect(textRes.status).toBe(200);
+    expect(textRes.data.ok).toBe(true);
+    expect(textRes.data.model).toBe(GROQ_TEXT_MODELS[1]);
+    expect(textFallbackFetch).toHaveBeenCalledTimes(2);
+
+    // Case 2: all static image models return 404 -> dynamic /v1/models discovery finds accessible vision model
+    const discoveredVisionId = 'qwen2.5-vl-32b-instruct';
+    const dynamicFetch = vi.fn(async (url, init) => {
+      if (url.endsWith('/models')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [
+              { id: 'whisper-large-v3', active: true },
+              { id: discoveredVisionId, active: true },
+            ],
+          }),
+        };
+      }
+      const sentBody = JSON.parse(init.body);
+      if (GROQ_IMAGE_MODELS.includes(sentBody.model)) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({
+            error: { message: `The model \`${sentBody.model}\` does not exist` },
+          }),
+        };
+      }
+      if (sentBody.model === discoveredVisionId) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify(fakeExtracted) } }],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const dynamicRes = await extractScheduleFromPayload({
+      body: { mode: 'image', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: dynamicFetch,
+    });
+    expect(dynamicRes.status).toBe(200);
+    expect(dynamicRes.data.ok).toBe(true);
+    expect(dynamicRes.data.model).toBe(discoveredVisionId);
+    expect(dynamicFetch).toHaveBeenCalledTimes(GROQ_IMAGE_MODELS.length + 2);
+
+    // Case 3: no vision model accessible anywhere returns actionable error listing tried models
+    const noVisionFetch = vi.fn(async (url) => {
+      if (url.endsWith('/models')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ id: 'allam-2-7b', active: true }] }),
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { message: 'Model not found' } }),
+      };
+    });
+
+    const noVisionRes = await extractScheduleFromPayload({
+      body: { mode: 'image', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: noVisionFetch,
+    });
+    expect(noVisionRes.status).toBe(502);
+    expect(noVisionRes.data.ok).toBe(false);
+    expect(noVisionRes.data.error).toMatch(/No accessible Groq vision model/i);
+
+    // Case 4: primary accessible model returns 429 and remaining fallbacks return 404 -> preserves 429 status & rate-limit guidance
+    const rateLimitThen404Fetch = vi.fn(async (_url, init) => {
+      if (_url.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [] }) };
+      }
+      const sentBody = JSON.parse(init.body);
+      if (sentBody.model === GROQ_IMAGE_MODELS[0]) {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ error: { message: 'Rate limit reached (ITPM)' } }),
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { message: 'Model does not exist' } }),
+      };
+    });
+
+    const rateRes = await extractScheduleFromPayload({
+      body: { mode: 'image', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      apiKey: 'gsk_dummy_key',
+      fetchImpl: rateLimitThen404Fetch,
+    });
+    expect(rateRes.status).toBe(429);
+    expect(rateRes.data.ok).toBe(false);
+    expect(rateRes.data.error).toMatch(/rate limit/i);
   });
 
   it('handles malformed AI JSON cleanly and never leaks API keys in error messages', async () => {

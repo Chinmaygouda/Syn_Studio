@@ -42,8 +42,8 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 - **Production Details Editor (`ShootDetailsForm`) & On-Demand Demo (`Dashboard`)**: Captures required production name, shoot date, general call time, main shooting location, complete main address, and optional production contact name/phone with live `formatDateDisplay` and `formatTime12h` previews. Starts cleanly empty on load (`createEmptyDraft()`), with an explicit **Load Demo Shoot** button (`ConfirmDialog`-guarded when edits exist) to test the full workflow immediately.
 - **Chronological Scene Schedule (`SceneManager` & `SceneForm`)**: Supports adding, editing, and deleting scenes with duplicate scene-number detection (case- and whitespace-insensitive via `normalizeSceneNumber`) and a **Use Main Shooting Location** toggle that automatically disables separate location inputs and resolves to the main shoot location/address, or requires explicit off-site location and address details when unchecked.
 - **AI Paper/Photo & Plain-Text Schedule Importer (`SceneImportDialog` & `api/extract-schedule.js`)**:
-  - **Photo / Paper Sheet (AI)**: Upload or capture a photo of a paper call sheet/schedule; an HTML5 canvas helper resizes/compresses it client-side (`maxDimension = 1600`, JPEG `0.82`) and posts to the server-side `/api/extract-schedule` endpoint using Groq's multimodal vision model (`meta-llama/llama-4-scout-17b-16e-instruct`).
-  - **Paste Text**: Keeps the deterministic, offline, rule-based (non-AI) parser (`parsePlainTextScenes`) supporting formats like `Scene 01 - Hero introduction - 08:00 AM`, `01 | Hero meets villain | 9:30 AM`, and `Scene 3: Chase sequence (14:00)`, alongside an optional **Smart AI Parse** button powered by `openai/gpt-oss-120b`.
+  - **Photo / Paper Sheet (AI)**: Upload or capture a photo of a paper call sheet/schedule; an HTML5 canvas helper resizes/compresses it client-side (`maxDimension = 1280`, minimum `32px`, JPEG `0.82`) and posts to the server-side `/api/extract-schedule` endpoint using Groq's multimodal vision model (`qwen/qwen3.8-27b`, with automatic fallback across `meta-llama/llama-4-scout-17b-16e-instruct`, `meta-llama/llama-4-maverick-17b-128e-instruct`, and dynamic `GET /v1/models` discovery on `400`/`403`/`404`/`429`).
+  - **Paste Text**: Keeps the deterministic, offline, rule-based (non-AI) parser (`parsePlainTextScenes`) supporting formats like `Scene 01 - Hero introduction - 08:00 AM`, `01 | Hero meets villain | 9:30 AM`, and `Scene 3: Chase sequence (14:00)`, alongside an optional **Smart AI Parse** button powered by `openai/gpt-oss-120b` (with automatic fallback across `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `allam-2-7b`, and dynamic `/v1/models` discovery on `400`/`403`/`404`/`429`).
   - **Unified Review Screen**: Normalizes extracted Production Details, Scenes (with Valid / Duplicate / Invalid status checks), and Cast entries via `normalizeAiScheduleExtraction()` so coordinators review and select only verified items before applying them to the shoot.
 - **Independent Cast & Talent Scheduling (`CastManager` & `CastForm`)**: Tracks actor name, character name, individual reporting time, and optional multi-select scene assignments. Cast members sort independently by `callTime`, and deleting a scene automatically prunes its ID from every cast member's `sceneIds`.
 - **Printable Call Sheet Document (`CallSheetPreview`)**: Renders Sections A–E (Production Header, Daily Shooting Schedule, Cast Reporting Schedule, Location Information with deduplicated off-site locations, and Important Schedule Information callout) in responsive desktop tables and mobile stacked cards.
@@ -77,7 +77,7 @@ SetSync unifies data entry, deterministic scheduling, document generation, and s
 | Fonts | Google Fonts | `Space Grotesk` (500, 700) & `DM Sans` (400, 500, 700) |
 | Unit Testing | Vitest, `jsdom`, `@testing-library/react`, `@testing-library/jest-dom` | `^5.1.2` / `^31.3.0` / `^16.3.3` / `^8.0.0` |
 | Persistence & Routing | Browser `localStorage` & Hash Routing | Client-side only (`#/share/...`) |
-| Optional AI Extraction API | Vercel Serverless Function (`api/extract-schedule.js`) & Vite Dev Middleware | Groq Chat Completions (`meta-llama/llama-4-scout-17b-16e-instruct` vision, `openai/gpt-oss-120b` text; server-side `GROQ_API_KEY` only) |
+| Optional AI Extraction API | Vercel Serverless Function (`api/extract-schedule.js`) & Vite Dev Middleware | Groq Chat Completions (`qwen/qwen3.8-27b` primary vision + `openai/gpt-oss-120b` primary text with multi-model & dynamic `/v1/models` fallback; server-side `GROQ_API_KEY` only) |
 
 ---
 
@@ -94,7 +94,7 @@ d:\film assn\
 ├── vercel.json
 ├── vite.config.js
 ├── api/
-│   └── extract-schedule.js             # Server-side Groq AI vision & text extraction endpoint
+│   └── extract-schedule.js             # Server-side Groq AI vision & text extraction endpoint with multi-model & /v1/models fallback
 ├── docs/
 │   └── screenshots/                    # Verified desktop & mobile PNG screenshots
 └── src/
@@ -108,7 +108,7 @@ d:\film assn\
     │   ├── ConfirmDialog.jsx           # Native <dialog> confirmation modal
     │   ├── Header.jsx                  # Sticky .neo-header, status pill, Editor/Preview tabs, CTAs
     │   ├── SceneForm.jsx               # Add/Edit scene form with main/off-site location toggle
-    │   ├── SceneImportDialog.jsx       # Native <dialog> Photo/Paper AI (meta-llama/llama-4-scout-17b-16e-instruct), Smart AI Text (openai/gpt-oss-120b) & offline rule-based importer with unified review screen
+    │   ├── SceneImportDialog.jsx       # Native <dialog> Photo/Paper AI (qwen/qwen3.8-27b + fallbacks), Smart AI Text (openai/gpt-oss-120b + fallbacks) & offline rule-based importer with unified review screen
     │   ├── SceneManager.jsx            # Chronological scene schedule table & mobile cards
     │   ├── ShareDialog.jsx             # Native <dialog> static share URL builder, copy/share, warnings
     │   └── ShootDetailsForm.jsx        # Production Details form with live date/time previews
@@ -123,7 +123,7 @@ d:\film assn\
         ├── timeUtils.js                # Timezone-safe YYYY-MM-DD formatting, 12h/24h conversion, sorters
         ├── validation.js               # Shoot, scene, cast, and generation gate validators
         └── __tests__/
-            └── setsync.test.js         # Vitest unit test suite (27 tests)
+            └── setsync.test.js         # Vitest unit test suite (28 tests)
 ```
 
 ---
