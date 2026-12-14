@@ -438,7 +438,7 @@ export function CallSheetPreview({
   return (
     <div className="space-y-4">
       {/* Top Action Bar */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-paper)] border-2 border-[var(--ink)] p-3 sm:p-4 neo-shadow">
+      <div className="no-print neo-sticky-bar flex flex-wrap items-center justify-between gap-2.5 bg-[var(--bg-paper)] border-2 border-[var(--ink)] p-2 sm:p-4 neo-shadow">
         {isPublic ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -478,86 +478,57 @@ export function CallSheetPreview({
                   </>
                 )}
               </button>
-              <button type="button" onClick={handlePrint} className="neo-btn neo-btn-paper">
+              <button
+                type="button"
+                onClick={handlePrint}
+                aria-label="Print call sheet"
+                className="neo-btn neo-btn-paper"
+              >
                 <Printer className="w-4 h-4" aria-hidden="true" />
                 <span>Print</span>
               </button>
             </div>
           </>
         ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={onBackToEditor}
-                className="neo-btn neo-btn-paper"
-              >
-                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                <span>Back to Editor</span>
-              </button>
+          <div className="flex w-full flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenShare}
+              className="neo-btn neo-btn-mint gap-1.5 sm:gap-2 px-2 sm:px-4 text-xs sm:text-[0.9375rem]"
+            >
+              <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span className="sm:hidden">Share Sheet</span>
+              <span className="hidden sm:inline">Share Call Sheet</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={onRegenerate}
-                className={`neo-btn ${isOutdated ? 'neo-btn-gold' : 'neo-btn-sand'}`}
-              >
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                <span>Regenerate Call Sheet</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="neo-btn neo-btn-gold gap-1.5 sm:gap-2 px-2 sm:px-4 text-xs sm:text-[0.9375rem]"
+            >
+              {pdfStatus === 'downloaded' ? (
+                <>
+                  <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                  <span>Downloaded!</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                  <span>Download PDF</span>
+                </>
+              )}
+            </button>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleToggleTime}
-                aria-pressed={activeTimeFormat === '24h'}
-                aria-label={`Toggle time display format (currently ${activeTimeFormat})`}
-                className="neo-btn neo-btn-paper neo-btn-sm"
-              >
-                <Clock className="w-4 h-4" aria-hidden="true" />
-                <span>12h / 24h</span>
-                <span className="neo-badge neo-badge-cream text-xs py-0 px-1.5">
-                  {activeTimeFormat}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenShare}
-                className="neo-btn neo-btn-mint"
-              >
-                <Share2 className="w-4 h-4" aria-hidden="true" />
-                <span>Share Call Sheet</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                className={`neo-btn ${isOutdated ? 'neo-btn-paper' : 'neo-btn-gold'}`}
-              >
-                {pdfStatus === 'downloaded' ? (
-                  <>
-                    <Check className="w-4 h-4" aria-hidden="true" />
-                    <span>Downloaded!</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>Download PDF</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePrint}
-                className="neo-btn neo-btn-paper"
-              >
-                <Printer className="w-4 h-4" aria-hidden="true" />
-                <span>Print</span>
-              </button>
-            </div>
-          </>
+            <button
+              type="button"
+              onClick={handlePrint}
+              aria-label="Print call sheet"
+              className="neo-btn neo-btn-paper min-w-[44px] gap-1.5 sm:gap-2 px-2.5 sm:px-4 shrink-0"
+            >
+              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Print</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -571,18 +542,28 @@ export function CallSheetPreview({
       {!isPublic && isOutdated ? (
         <div
           role="status"
-          className="no-print bg-[#fff1bf] border-2 border-[#202720] p-4 neo-shadow-sm flex items-start gap-3"
+          className="no-print bg-[#fff1bf] border-2 border-[#202720] p-4 neo-shadow-sm flex flex-wrap items-center justify-between gap-3"
         >
-          <TriangleAlert
-            className="w-5 h-5 shrink-0 mt-0.5 text-[var(--ink)]"
-            aria-hidden="true"
-          />
-          <div className="text-sm sm:text-base font-medium text-[var(--ink)]">
-            <strong className="font-bold">Unpublished edits detected:</strong> You made changes in
-            the editor after this call sheet was generated. Click{' '}
-            <strong className="font-bold">Regenerate Call Sheet</strong> above to update this
-            document and include your latest edits before sharing or printing.
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <TriangleAlert
+              className="w-5 h-5 shrink-0 mt-0.5 text-[var(--ink)]"
+              aria-hidden="true"
+            />
+            <div className="text-sm sm:text-base font-medium text-[var(--ink)]">
+              <strong className="font-bold">Unpublished edits detected:</strong> You made changes in
+              the editor after this call sheet was generated. Regenerate to include your latest
+              edits before sharing or printing.
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={onRegenerate}
+            className="neo-btn neo-btn-gold neo-btn-sm shrink-0"
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>Regenerate Call Sheet</span>
+          </button>
         </div>
       ) : null}
 

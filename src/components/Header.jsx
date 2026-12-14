@@ -1,9 +1,11 @@
+import { useEffect, useRef } from 'react';
 import {
+  ArrowLeft,
   Clapperboard,
   Clock,
   Eye,
-  FileEdit,
   FolderOpen,
+  RefreshCw,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
@@ -34,11 +36,13 @@ const STATUS_META = {
 /**
  * Sticky VTUMATE-style header arranged in 2 compact mobile rows while keeping >=44px touch targets:
  * Row 1: SetSync brand + live status pill + 12h/24h time format toggle.
- * Row 2: Workspace drawer, Editor/Preview tabs (when snapshot exists), Clear, and Generate CTA.
+ * Row 2: Workspace drawer, contextual view switch (Preview when in editor; <- Editor when in preview),
+ *        Clear, and Generate (or Regenerate only when outdated in preview mode).
  */
 export function Header({
   statusState = 'draft',
   hasSnapshot = false,
+  isOutdated = false,
   viewMode = 'editor',
   historyCount = 0,
   timeFormat = '12h',
@@ -48,11 +52,46 @@ export function Header({
   onRequestNewShoot,
   onGenerateCallSheet,
 }) {
+  const headerRef = useRef(null);
   const status = STATUS_META[statusState] || STATUS_META.draft;
   const nextTimeFormat = timeFormat === '24h' ? '12h' : '24h';
+  const isPreview = viewMode === 'preview';
+
+  useEffect(() => {
+    const el = headerRef.current;
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!el || !root) return undefined;
+
+    const updateHeight = () => {
+      const measured = el.getBoundingClientRect?.().height || el.offsetHeight || 0;
+      const height = Math.round(measured);
+      if (height > 0) {
+        root.style.setProperty('--active-header-height', `${height}px`);
+      }
+    };
+
+    updateHeight();
+
+    let observer = null;
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', updateHeight);
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', updateHeight);
+      }
+      root.style.removeProperty('--active-header-height');
+    };
+  }, []);
 
   return (
-    <header className="neo-header no-print">
+    <header ref={headerRef} className="neo-header no-print">
       <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         {/* Row 1 Left: Brand mark + Live Status */}
         <div className="order-1 flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
@@ -100,8 +139,19 @@ export function Header({
           <span>{timeFormat === '24h' ? '24h' : '12h'}</span>
         </button>
 
-        {/* Row 2 (mobile) / Right controls (desktop): Workspace, Tabs, Clear, Generate */}
+        {/* Row 2 (mobile) / Right controls (desktop) */}
         <div className="order-3 w-full md:w-auto flex flex-wrap items-center gap-1.5 sm:gap-2.5">
+          {isPreview && (
+            <button
+              type="button"
+              onClick={() => onChangeView?.('editor')}
+              className="neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem]"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Editor</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onOpenWorkspace?.()}
@@ -116,31 +166,15 @@ export function Header({
             )}
           </button>
 
-          {hasSnapshot && (
-            <nav aria-label="Workspace view" className="flex items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => onChangeView?.('editor')}
-                aria-current={viewMode === 'editor' ? 'page' : undefined}
-                className={`neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem] ${
-                  viewMode === 'editor' ? 'neo-nav-pill-active' : ''
-                }`}
-              >
-                <FileEdit className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Editor</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeView?.('preview')}
-                aria-current={viewMode === 'preview' ? 'page' : undefined}
-                className={`neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem] ${
-                  viewMode === 'preview' ? 'neo-nav-pill-active' : ''
-                }`}
-              >
-                <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Preview</span>
-              </button>
-            </nav>
+          {!isPreview && hasSnapshot && (
+            <button
+              type="button"
+              onClick={() => onChangeView?.('preview')}
+              className="neo-nav-pill px-2.5 sm:px-3.5 text-xs sm:text-[0.9375rem]"
+            >
+              <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Preview</span>
+            </button>
           )}
 
           <button
@@ -155,17 +189,30 @@ export function Header({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onGenerateCallSheet?.()}
-            className="neo-btn neo-btn-gold border-[3px] neo-shadow-md px-3 sm:px-4 text-xs sm:text-[0.9375rem]"
-          >
-            <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>
-              <span className="sm:hidden">Generate</span>{' '}
-              <span className="hidden sm:inline">Generate Call Sheet</span>
-            </span>
-          </button>
+          {!isPreview && (
+            <button
+              type="button"
+              onClick={() => onGenerateCallSheet?.()}
+              className="neo-btn neo-btn-gold border-[3px] neo-shadow-md px-3 sm:px-4 text-xs sm:text-[0.9375rem]"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                <span className="sm:hidden">Generate</span>{' '}
+                <span className="hidden sm:inline">Generate Call Sheet</span>
+              </span>
+            </button>
+          )}
+
+          {isPreview && isOutdated && (
+            <button
+              type="button"
+              onClick={() => onGenerateCallSheet?.()}
+              className="neo-btn neo-btn-gold border-[3px] neo-shadow-md px-3 sm:px-4 text-xs sm:text-[0.9375rem]"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Regenerate</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

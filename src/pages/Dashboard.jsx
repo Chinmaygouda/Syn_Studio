@@ -646,6 +646,7 @@ export function Dashboard() {
       <Header
         statusState={statusState}
         hasSnapshot={Boolean(snapshot)}
+        isOutdated={isOutdated}
         viewMode={showPreview ? 'preview' : 'editor'}
         historyCount={historyEntries.length}
         timeFormat={prefs.timeFormat}

@@ -130,6 +130,24 @@
     }
   }
 
+  /* Sticky action bar pinned below .neo-header */
+  .neo-sticky-bar {
+    position: sticky;
+    top: calc(var(--active-header-height, var(--site-header-height)) + 10px);
+    z-index: 30;
+  }
+
+  .neo-sticky-bar::before {
+    content: "";
+    position: absolute;
+    left: -4px;
+    right: -4px;
+    top: -14px;
+    height: 12px;
+    background-color: var(--bg-canvas);
+    pointer-events: none;
+  }
+
   /* Hard 0px-blur offset shadows */
   .neo-shadow-sm {
     box-shadow: 2px 2px 0 var(--ink);
@@ -544,7 +562,12 @@
   }
 
   .no-print,
-  .print-hidden {
+  .print-hidden,
+  .neo-sticky-bar.no-print {
+    display: none !important;
+  }
+
+  .neo-sticky-bar::before {
     display: none !important;
   }
 

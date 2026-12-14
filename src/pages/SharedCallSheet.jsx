@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clapperboard, Eye, FileWarning, ArrowRight, Loader2 } from 'lucide-react';
 import { CallSheetPreview } from '../components/CallSheetPreview.jsx';
 import {
@@ -10,6 +10,38 @@ import {
 
 export function SharedCallSheet({ hashToken }) {
   const [timeFormat, setTimeFormat] = useState('12h');
+  const headerRef = useRef(null);
+
+  useEffect(() => {
+    const headerEl = headerRef.current;
+    if (!headerEl || typeof document === 'undefined') return undefined;
+
+    const updateHeaderHeight = () => {
+      const rectHeight = headerEl.getBoundingClientRect?.().height || 0;
+      const height = Math.round(rectHeight || headerEl.offsetHeight || 0);
+      if (height > 0) {
+        document.documentElement.style.setProperty('--active-header-height', `${height}px`);
+      }
+    };
+
+    updateHeaderHeight();
+
+    let observer = null;
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(updateHeaderHeight);
+      observer.observe(headerEl);
+    }
+    window.addEventListener('resize', updateHeaderHeight);
+
+    return () => {
+      if (observer) {
+        observer.disconnect();
+      }
+      window.removeEventListener('resize', updateHeaderHeight);
+      document.documentElement.style.removeProperty('--active-header-height');
+    };
+  }, []);
+
   const effectiveToken = useMemo(() => {
     if (typeof hashToken === 'string') return hashToken;
     if (typeof window !== 'undefined') {
@@ -58,7 +90,7 @@ export function SharedCallSheet({ hashToken }) {
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--ink)] print:bg-white">
       {/* Minimal Read-Only Public Brand Bar */}
-      <header className="no-print neo-header">
+      <header ref={headerRef} className="no-print neo-header">
         <div className="mx-auto max-w-5xl px-4 py-3.5 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <a
