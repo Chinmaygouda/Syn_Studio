@@ -1,5 +1,8 @@
 # SetSync — Film Production Call Sheet Generator
 
+> [!TIP]
+> **Live Application:** **[https://setsyn.vercel.app/](https://setsyn.vercel.app/)** — Try the Coordinator Editor, AI Photo/Text Import, Public Share Links, and One-Click PDF Export live on Vercel.
+
 ## 1. Project Title
 
 **SetSync — Film Production Call Sheet Generator**
@@ -268,6 +271,8 @@ SetSync supports both **direct 1-click PDF download** and **browser print**:
 ## 17. Deployment Instructions
 
 ### Vercel
+
+**Live Deployment:** [https://setsyn.vercel.app/](https://setsyn.vercel.app/)
 
 The repository includes `vercel.json` preconfigured for Vite (`"framework": "vite"`, `"buildCommand": "npm run build"`, `"outputDirectory": "dist"`, static SPA rewrites excluding `/assets/*` and `/api/*`, immutable cache headers on `/assets/*`, and HTTP security headers on `/(.*)` including `Content-Security-Policy` with `connect-src 'self'` and `img-src 'self' data: blob:`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`), while `index.html` also includes `<meta name="referrer" content="no-referrer" />` for static hosts such as GitHub Pages.
 
